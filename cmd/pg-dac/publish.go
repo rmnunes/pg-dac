@@ -86,7 +86,8 @@ func newPublishCmd() *cobra.Command {
 				Drift: func(msg string) {
 					fmt.Fprintln(errOut, "warning (drift): "+msg+" — run `pg-dac drift --from <target>` to see them")
 				},
-				Rename: func(desc string) { fmt.Fprintf(errOut, "refactorlog: %s\n", desc) },
+				Resumed: func(msg string) { fmt.Fprintln(errOut, "note: "+msg) },
+				Rename:  func(desc string) { fmt.Fprintf(errOut, "refactorlog: %s\n", desc) },
 				Planned: func(res *engine.Result, pre, post []deploy.Script) {
 					if res.Empty() && len(pre)+len(post) == 0 {
 						return

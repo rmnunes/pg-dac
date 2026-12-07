@@ -147,9 +147,42 @@ what changed.
 
 ```bash
 pg-dac refactor rename --dir ./schema --kind column --schema app --table users --from name --to full_name
-pg-dac drift --from "postgres://...target"            # exit 2 when drift is detected
-pg-dac lint  --from "postgres://...target" --to ./schema --fail-on error
+pg-dac drift   --from "postgres://...target"          # exit 2 when drift is detected
+pg-dac history --from "postgres://...target"          # the publishes and baselines it recorded
+pg-dac lint    --from "postgres://...target" --to ./schema --fail-on error
 ```
+
+### A publish that stops part-way
+
+Without `--single-transaction` each statement commits on its own, so a publish that fails
+part-way leaves the statements it applied in the target. pg-dac keeps track of them, so they are
+never mistaken for drift:
+
+- **The deployment journal.** Each publish writes a row to `pgdac.deployment` and one per step
+  (refactorlog rename, deploy script, migration statement) to `pgdac.deployment_step`. A statement
+  is marked done in the same transaction as the statement itself, so a change can never commit
+  unrecorded. A statement that cannot run in a transaction (`CREATE INDEX CONCURRENTLY`) and a
+  deploy script are marked started before they run and done after. A script's text is not stored
+  (with variables substituted it can hold secrets), only its name and hash.
+- **When the failure is caught** (a statement error, a failing deploy script), the publish records
+  the state it reached as the baseline and says so: publishing again resumes from it.
+- **When the process or its connection died** (a cancelled CI job, a lost connection), nothing
+  could be recorded at the time. The next `publish` or `drift` finds the deployment still marked
+  running, rebuilds in a scratch database the state its committed steps produce from the last
+  baseline, and compares the target with that: only what differs is drift. It says which
+  deployment it recognized (`note: deployment #6 … was interrupted after 2 of 3 step(s) …`), and
+  the migration resumes from there. Schema changes made by a deploy script it ran cannot be
+  replayed (its text is not stored) and show up as drift.
+- **One publish at a time.** A publish takes a session-level advisory lock on the target and
+  refuses to start while another one holds it, naming that session; a dry run reads the target
+  anyway, with a warning.
+
+The journal lives in schema `pgdac`, like the baselines: the first publish needs `CREATE` on the
+database, or a `pgdac` schema the deploying role owns, unless baselines are off (`--no-baseline`).
+
+A baseline also records the version of the model it was read with. A baseline recorded by an
+older pg-dac is compared only on what that version read, so upgrading pg-dac does not show its new
+attributes (default privileges, from 0.9.7) as drift.
 
 > The first run downloads the embedded PostgreSQL binaries (cached per major version), so any
 > command that uses a project/`.sql` source or `--validate` takes longer the first time.

@@ -22,7 +22,8 @@ locking your tables longer than it has to. You review it, then publish.
   constraints added `NOT VALID` first.
 - **Safe by default.** Every statement is checked for risks (data loss, exclusive locks, table
   rewrites). Data loss is refused unless you acknowledge it, and drift on the target since the
-  last publish is detected.
+  last publish is detected. Every change a publish makes is journaled as it commits, so one that
+  stops part-way resumes cleanly.
 - **Portable, signed artifacts.** `pg-dac build` packages a schema into a `.pgdac` file, signed
   so a pipeline can check where it came from, the PostgreSQL counterpart of a `.dacpac`.
 - **A desktop app and a CLI.** Visual Schema Compare for people; one binary for pipelines.

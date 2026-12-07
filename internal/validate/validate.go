@@ -8,6 +8,9 @@ package validate
 import (
 	"context"
 	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/rmnunes/pg-dac/internal/build"
 	"github.com/rmnunes/pg-dac/internal/dbconn"
@@ -109,4 +112,82 @@ func Plan(ctx context.Context, from, to *model.Database, opts engine.Options) (*
 		return nil, fmt.Errorf("compute residual: %w", err)
 	}
 	return &Result{Converged: residual.Empty(), Residual: residual}, nil
+}
+
+// Replay rebuilds in a scratch database the state a target reached when the
+// statements stmts ran on it, starting from base, as the session user
+// deployer: what a deployment that stopped part-way left behind, as pg-dac
+// itself would have left it. maybe is a statement that may or may not have
+// committed (interrupted between running and being journaled); when given,
+// the state with it applied is returned too (nil if it does not apply).
+//
+// Every role in roles and the deployer exist in the scratch cluster, as
+// superusers — the cluster only stands in for the target, and object owners
+// are not part of the comparison — so the statements run as they ran there:
+// objects they create get the deployer's default privileges, SET ROLE and
+// RESET ROLE land where they did.
+func Replay(ctx context.Context, base *model.Database, stmts []string, maybe string, deployer string, roles []string) (without, with *model.Database, err error) {
+	sc, err := devdb.Acquire(ctx, base.MajorVersion())
+	if err != nil {
+		return nil, nil, err
+	}
+	defer sc.Release()
+	conn, err := dbconn.Connect(ctx, sc.ConnString)
+	if err != nil {
+		return nil, nil, fmt.Errorf("connect to scratch db: %w", err)
+	}
+	defer conn.Close(ctx)
+
+	for _, r := range append([]string{deployer}, roles...) {
+		if r == "" || strings.HasPrefix(r, "pg_") {
+			continue
+		}
+		var exists bool
+		if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, r).Scan(&exists); err != nil {
+			return nil, nil, err
+		}
+		if exists {
+			continue
+		}
+		if _, err := conn.Exec(ctx, "CREATE ROLE "+pgx.Identifier{r}.Sanitize()+" SUPERUSER NOLOGIN"); err != nil {
+			return nil, nil, fmt.Errorf("create role %s in scratch db: %w", r, err)
+		}
+	}
+
+	empty, err := introspect.Introspect(ctx, conn, introspect.Options{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("introspect scratch db: %w", err)
+	}
+	matOpts := engine.Options{Online: false, AllowHazards: true, DropObjectsNotInSource: true, AllowIncompatiblePlatform: true}
+	mat, err := engine.Compare(empty, base, matOpts)
+	if err != nil {
+		return nil, nil, fmt.Errorf("plan the starting state: %w", err)
+	}
+	if err := execute.ApplyStatements(ctx, conn, mat.Statements); err != nil {
+		return nil, nil, fmt.Errorf("rebuild the starting state in scratch db: %w", err)
+	}
+
+	if deployer != "" {
+		if _, err := conn.Exec(ctx, "SET SESSION AUTHORIZATION "+pgx.Identifier{deployer}.Sanitize()); err != nil {
+			return nil, nil, fmt.Errorf("act as %s in scratch db: %w", deployer, err)
+		}
+	}
+	run := make([]sqlgen.Statement, len(stmts))
+	for i, s := range stmts {
+		run[i] = sqlgen.Statement{SQL: s}
+	}
+	if err := execute.ApplyStatements(ctx, conn, run); err != nil {
+		return nil, nil, fmt.Errorf("replay in scratch db: %w", err)
+	}
+	if without, err = introspect.Introspect(ctx, conn, introspect.Options{}); err != nil {
+		return nil, nil, fmt.Errorf("introspect scratch result: %w", err)
+	}
+	if maybe != "" {
+		if _, err := conn.Exec(ctx, maybe); err == nil {
+			if with, err = introspect.Introspect(ctx, conn, introspect.Options{}); err != nil {
+				return nil, nil, fmt.Errorf("introspect scratch result: %w", err)
+			}
+		}
+	}
+	return without, with, nil
 }

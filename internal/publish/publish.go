@@ -17,12 +17,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/rmnunes/pg-dac/internal/dbconn"
 	"github.com/rmnunes/pg-dac/internal/deploy"
 	"github.com/rmnunes/pg-dac/internal/diff"
 	"github.com/rmnunes/pg-dac/internal/drift"
 	"github.com/rmnunes/pg-dac/internal/engine"
 	"github.com/rmnunes/pg-dac/internal/execute"
 	"github.com/rmnunes/pg-dac/internal/introspect"
+	"github.com/rmnunes/pg-dac/internal/journal"
 	"github.com/rmnunes/pg-dac/internal/model"
 	"github.com/rmnunes/pg-dac/internal/project"
 	"github.com/rmnunes/pg-dac/internal/projsync"
@@ -75,6 +77,9 @@ type Observer struct {
 	Warnings func(side string, msgs []string)
 	// Drift reports drift that is being published over (AllowDrift).
 	Drift func(msg string)
+	// Resumed reports a deployment that stopped part-way after the last
+	// baseline, whose changes were recognized as pg-dac's own.
+	Resumed func(msg string)
 	// Rename reports a refactorlog rename about to run on the target.
 	Rename func(description string)
 	// Planned reports the migration and the deploy scripts that will run,
@@ -121,11 +126,60 @@ func (r *Result) DeployScripts() int { return len(r.Pre) + len(r.Post) }
 type DriftError struct {
 	Baseline *drift.Baseline
 	Changes  int
+	// Report is the drift check behind the refusal: the interrupted
+	// deployment whose changes were told apart, a publish running right now.
+	Report *drift.Report
+}
+
+func driftError(rep *drift.Report) *DriftError {
+	return &DriftError{Baseline: rep.Baseline, Changes: len(rep.Changes.Plan.Ops), Report: rep}
 }
 
 func (e *DriftError) Error() string {
-	return fmt.Sprintf("the target has drifted from its last baseline (#%d from %s, %s): %d change(s) were made outside pg-dac",
+	msg := fmt.Sprintf("the target has drifted from its last baseline (#%d from %s, %s): %d change(s) were made outside pg-dac",
 		e.Baseline.ID, e.Baseline.Source, e.Baseline.RecordedAt.Format(time.RFC3339), e.Changes)
+	if e.Report == nil {
+		return msg
+	}
+	return msg + DriftContext(e.Report)
+}
+
+// DriftContext explains, after a drift count, what the count leaves out or
+// includes: a publish running right now, or a deployment that stopped
+// part-way after the baseline.
+func DriftContext(rep *drift.Report) string {
+	var b strings.Builder
+	if h := rep.InProgress; h != nil {
+		fmt.Fprintf(&b, "; a publish is running against the target right now (backend pid %d), so they may be its changes", h.PID)
+	}
+	if d := rep.Interrupted; d != nil {
+		if rep.ReplayErr != nil {
+			fmt.Fprintf(&b, "; they include the changes of deployment #%d, which stopped after %d of %d step(s) on %s and could not be told apart (%v)",
+				d.ID, d.Done, d.Total, d.StartedAt.Format(time.RFC3339), rep.ReplayErr)
+		} else {
+			fmt.Fprintf(&b, "; not counted: the %d change(s) of deployment #%d, which stopped after %d of %d step(s) on %s (pg-dac's own)",
+				rep.Own, d.ID, d.Done, d.Total, d.StartedAt.Format(time.RFC3339))
+		}
+		if len(rep.Unreplayed) > 0 {
+			fmt.Fprintf(&b, "; schema changes made by the deploy script(s) it ran (%s) count as drift", strings.Join(rep.Unreplayed, ", "))
+		}
+	}
+	return b.String()
+}
+
+// ResumeNote describes a deployment that stopped part-way and whose changes
+// were recognized as pg-dac's own ("" when there is none).
+func ResumeNote(rep *drift.Report) string {
+	d := rep.Interrupted
+	if d == nil || rep.ReplayErr != nil {
+		return ""
+	}
+	how := "was interrupted"
+	if d.Status == journal.Failed {
+		how = "failed"
+	}
+	return fmt.Sprintf("deployment #%d (%s, started %s) %s after %d of %d step(s) without recording a baseline; its %d change(s) are pg-dac's own and the migration resumes from them",
+		d.ID, d.Source, d.StartedAt.Format(time.RFC3339), how, d.Done, d.Total, rep.Own)
 }
 
 // BlockedError refuses a migration with blocking hazards.
@@ -147,9 +201,15 @@ func (e *BlockedError) Error() string {
 type ApplyError struct {
 	Applied, Total int
 	Err            error
+	// Recorded tells that the state reached was recorded as the target's
+	// baseline (the next publish's drift check starts from it).
+	Recorded bool
 }
 
 func (e *ApplyError) Error() string {
+	if e.Recorded {
+		return fmt.Sprintf("applied %d of %d statement(s) before failure; the state reached is recorded as the target's baseline, so publishing again resumes from it: %v", e.Applied, e.Total, e.Err)
+	}
 	return fmt.Sprintf("applied %d of %d statement(s) before failure (publish again to resume from the new state): %v", e.Applied, e.Total, e.Err)
 }
 
@@ -169,7 +229,13 @@ func (e *BaselineError) Error() string {
 func (e *BaselineError) Unwrap() error { return e.Err }
 
 // Run publishes req to the database behind conn.
-func Run(ctx context.Context, conn *pgx.Conn, req Request, obs Observer) (*Result, error) {
+//
+// Every change it makes to the target is journaled as it commits (see
+// internal/journal), and one publish runs at a time per database. A publish
+// that fails part-way records the state it reached as the baseline; one whose
+// process or connection died leaves its journal, from which the next publish
+// tells its changes apart from drift.
+func Run(ctx context.Context, conn *pgx.Conn, req Request, obs Observer) (out *Result, err error) {
 	if req.Plan == nil {
 		req.Plan = &deploy.Plan{}
 	}
@@ -183,22 +249,35 @@ func Run(ctx context.Context, conn *pgx.Conn, req Request, obs Observer) (*Resul
 		return nil, fmt.Errorf("source: %w", err)
 	}
 	obs.warn("source", toWarns)
+
+	// One publish at a time per database: a second one would read the
+	// target while the first changes it.
+	if !req.DryRun {
+		unlock, err := journal.Lock(ctx, conn)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	} else if h, err := journal.Holder(ctx, conn); err == nil && h != nil {
+		obs.warn("target", []string{fmt.Sprintf("a publish is running against this database right now (backend pid %d); this dry run reads it mid-way", h.PID)})
+	}
+
 	fromModel, fromWarns, err := introspect.IntrospectWithWarnings(ctx, conn, introspect.Options{IncludeSchemas: schemas})
 	if err != nil {
 		return nil, fmt.Errorf("introspect target: %w", err)
 	}
+	startModel := fromModel
 
 	// Drift: a target that changed outside pg-dac since its last publish is
 	// not published to unless the operator says so (BlockWhenDriftDetected).
-	drifted, hadBaseline := false, false
+	// The changes of a deployment that stopped part-way are pg-dac's own.
+	var rep *drift.Report
 	if wholeDB {
-		rep, err := drift.Check(ctx, conn, fromModel)
-		if err != nil {
+		if rep, err = drift.CheckWith(ctx, conn, fromModel, drift.CheckOptions{Replay: validate.Replay, Locked: !req.DryRun}); err != nil {
 			return nil, err
 		}
-		drifted, hadBaseline = rep.Drifted, rep.Baseline != nil
 		if rep.Drifted {
-			derr := &DriftError{Baseline: rep.Baseline, Changes: len(rep.Changes.Plan.Ops)}
+			derr := driftError(rep)
 			if !req.AllowDrift && !req.DryRun {
 				return nil, derr
 			}
@@ -206,6 +285,82 @@ func Run(ctx context.Context, conn *pgx.Conn, req Request, obs Observer) (*Resul
 				obs.Drift(derr.Error())
 			}
 		}
+		if note := ResumeNote(rep); note != "" && obs.Resumed != nil {
+			obs.Resumed(note)
+		}
+		if d := rep.Interrupted; d != nil && d.Status == journal.Running && !req.DryRun {
+			if err := journal.MarkInterrupted(ctx, conn, d.ID); err != nil {
+				return nil, err
+			}
+		}
+	}
+	matches := rep != nil && rep.Matches
+
+	// The journal of this deployment, opened before its first change. It
+	// starts from a baseline the target matches: the latest one, or — after
+	// accepted drift, on a first publish, or after a deployment that stopped
+	// part-way — one recorded of the target as it is now.
+	tracking := req.RecordBaseline && wholeDB && !req.DryRun
+	var jr *journal.Recorder
+	begin := func() error {
+		if !tracking || jr != nil {
+			return nil
+		}
+		var base int64
+		if matches {
+			base = rep.Baseline.ID
+		} else {
+			b, err := drift.Record(ctx, conn, startModel, "before "+dbconn.Redact(req.Source), req.Generator)
+			if err != nil {
+				return &BaselineError{Err: err}
+			}
+			base = b.ID
+		}
+		var err error
+		jr, err = journal.Begin(ctx, conn, req.Source, req.Generator, base)
+		return err
+	}
+	// A failure after the first change records the state reached.
+	defer func() {
+		if err != nil && jr != nil {
+			err = settle(ctx, conn, jr, req, out, err)
+		}
+	}()
+	runStatements := func(kind string, stmts []sqlgen.Statement, onStmt execute.Progress) (int, error) {
+		exec := req.Exec
+		if jr != nil {
+			steps := make([]journal.Step, len(stmts))
+			for i, st := range stmts {
+				steps[i] = journal.Step{Kind: kind, SQL: st.SQL, Transactional: st.Transactional}
+			}
+			first, err := jr.Add(ctx, steps)
+			if err != nil {
+				return 0, err
+			}
+			exec.Journal = stepJournal{jr: jr, first: first}
+		}
+		return execute.ApplyStream(ctx, conn, stmts, exec, onStmt)
+	}
+	var vars map[string]string
+	runScripts := func(phase string, scripts []deploy.Script) error {
+		h := deploy.Hooks{OnScript: scriptHook(obs, phase)}
+		if jr != nil && len(scripts) > 0 {
+			kind := journal.KindPre
+			if phase == "post" {
+				kind = journal.KindPost
+			}
+			steps := make([]journal.Step, len(scripts))
+			for i, sc := range scripts {
+				steps[i] = journal.Step{Kind: kind, Name: sc.Name, SHA256: journal.Hash(sc.SQL)}
+			}
+			first, err := jr.Add(ctx, steps)
+			if err != nil {
+				return err
+			}
+			h.Before = func(i int, _ string) error { return jr.Started(ctx, first+i) }
+			h.After = func(i int) error { return jr.Done(ctx, first+i) }
+		}
+		return deploy.RunWith(ctx, conn, scripts, vars, h)
 	}
 
 	// Refactorlog: perform the renames the target still needs, record them,
@@ -229,7 +384,10 @@ func Run(ctx context.Context, conn *pgx.Conn, req Request, obs Observer) (*Resul
 						obs.Rename(r.Op.Describe())
 					}
 				}
-				if err := execute.ApplyStatements(ctx, conn, refactor.Statements(renames)); err != nil {
+				if err := begin(); err != nil {
+					return nil, err
+				}
+				if _, err := runStatements(journal.KindRename, refactor.Statements(renames), nil); err != nil {
 					return nil, fmt.Errorf("refactorlog: %w", err)
 				}
 				if fromModel, fromWarns, err = introspect.IntrospectWithWarnings(ctx, conn, introspect.Options{IncludeSchemas: schemas}); err != nil {
@@ -255,7 +413,7 @@ func Run(ctx context.Context, conn *pgx.Conn, req Request, obs Observer) (*Resul
 	if req.SkipDeployScripts {
 		pre, post = nil, nil
 	}
-	vars := deploy.MergeVariables(req.Plan.Variables, req.Variables)
+	vars = deploy.MergeVariables(req.Plan.Variables, req.Variables)
 	// Every placeholder must resolve before anything runs.
 	for _, s := range append(append([]deploy.Script{}, pre...), post...) {
 		if _, err := deploy.Substitute(s.SQL, vars); err != nil {
@@ -265,15 +423,25 @@ func Run(ctx context.Context, conn *pgx.Conn, req Request, obs Observer) (*Resul
 	if obs.Planned != nil {
 		obs.Planned(res, pre, post)
 	}
-	out := &Result{Migration: res, Pre: pre, Post: post, Variables: vars}
+	out = &Result{Migration: res, Pre: pre, Post: post, Variables: vars}
 
 	if res.Empty() && len(pre)+len(post) == 0 {
 		out.UpToDate = true
-		// Nothing to migrate, but the target has no baseline yet (or its drift
-		// was just accepted): record the current state as the baseline.
-		if req.RecordBaseline && wholeDB && (drifted || !hadBaseline) && !req.DryRun {
-			if out.Baseline, err = drift.Record(ctx, conn, fromModel, req.Source, req.Generator); err != nil {
+		// Nothing to migrate, but the target has no baseline yet, its drift was
+		// just accepted, a deployment stopped part-way after it, or refactorlog
+		// renames just ran: record the current state as the baseline.
+		if req.RecordBaseline && wholeDB && !req.DryRun && (!matches || jr != nil) {
+			var dep int64
+			if jr != nil {
+				dep = jr.ID
+			}
+			if out.Baseline, err = drift.RecordFor(ctx, conn, fromModel, req.Source, req.Generator, dep); err != nil {
 				return out, &BaselineError{Err: err}
+			}
+			if jr != nil {
+				if err := jr.Finish(ctx, out.Baseline.ID); err != nil {
+					obs.warn("target", []string{err.Error()})
+				}
 			}
 		}
 		return out, nil
@@ -286,7 +454,10 @@ func Run(ctx context.Context, conn *pgx.Conn, req Request, obs Observer) (*Resul
 		if obs.RolesRetry != nil {
 			obs.RolesRetry(res.MissingRoles())
 		}
-		if err := deploy.Run(ctx, conn, pre, vars, scriptHook(obs, "pre")); err != nil {
+		if err := begin(); err != nil {
+			return out, err
+		}
+		if err := runScripts("pre", pre); err != nil {
 			return out, err
 		}
 		pre = nil
@@ -310,7 +481,10 @@ func Run(ctx context.Context, conn *pgx.Conn, req Request, obs Observer) (*Resul
 	if len(problems) > 0 && !req.DryRun && len(pre) > 0 {
 		// A pre-deploy script may grant the memberships, as it may create the
 		// roles: run the scripts and check again before refusing.
-		if err := deploy.Run(ctx, conn, pre, vars, scriptHook(obs, "pre")); err != nil {
+		if err := begin(); err != nil {
+			return out, err
+		}
+		if err := runScripts("pre", pre); err != nil {
 			return out, err
 		}
 		pre = nil
@@ -341,14 +515,17 @@ func Run(ctx context.Context, conn *pgx.Conn, req Request, obs Observer) (*Resul
 		}
 	}
 
-	if err := deploy.Run(ctx, conn, pre, vars, scriptHook(obs, "pre")); err != nil {
+	if err := begin(); err != nil {
 		return out, err
 	}
-	out.Applied, err = execute.ApplyStream(ctx, conn, res.Statements, req.Exec, obs.Statement)
+	if err := runScripts("pre", pre); err != nil {
+		return out, err
+	}
+	out.Applied, err = runStatements(journal.KindStatement, res.Statements, obs.Statement)
 	if err != nil {
 		return out, &ApplyError{Applied: out.Applied, Total: len(res.Statements), Err: err}
 	}
-	if err := deploy.Run(ctx, conn, post, vars, scriptHook(obs, "post")); err != nil {
+	if err := runScripts("post", post); err != nil {
 		return out, err
 	}
 	// Record the resulting schema as the target's baseline for drift checks.
@@ -357,11 +534,69 @@ func Run(ctx context.Context, conn *pgx.Conn, req Request, obs Observer) (*Resul
 		if err != nil {
 			return out, &BaselineError{Applied: out.Applied, Err: fmt.Errorf("introspect target: %w", err)}
 		}
-		if out.Baseline, err = drift.Record(ctx, conn, after, req.Source, req.Generator); err != nil {
+		var dep int64
+		if jr != nil {
+			dep = jr.ID
+		}
+		if out.Baseline, err = drift.RecordFor(ctx, conn, after, req.Source, req.Generator, dep); err != nil {
 			return out, &BaselineError{Applied: out.Applied, Err: err}
 		}
 	}
+	if jr != nil {
+		var bl int64
+		if out.Baseline != nil {
+			bl = out.Baseline.ID
+		}
+		// The migration and its baseline are in; a journal that cannot say so
+		// is harmless (the baseline is newer than the deployment's start).
+		if err := jr.Finish(ctx, bl); err != nil {
+			obs.warn("target", []string{err.Error()})
+		}
+	}
 	return out, nil
+}
+
+// stepJournal journals the statements of one ApplyStream call as steps
+// first, first+1, ... of the deployment.
+type stepJournal struct {
+	jr    *journal.Recorder
+	first int
+}
+
+func (j stepJournal) DoneSQL(i int) string                     { return j.jr.DoneSQL(j.first + i) }
+func (j stepJournal) Started(ctx context.Context, i int) error { return j.jr.Started(ctx, j.first+i) }
+func (j stepJournal) Done(ctx context.Context, i int) error    { return j.jr.Done(ctx, j.first+i) }
+
+// settle closes a deployment that failed after its first change: it records
+// the state the target reached as the baseline (so the next publish starts
+// from it instead of seeing pg-dac's own changes as drift) and the failure in
+// the journal. It runs even when ctx was cancelled. If the connection is gone
+// nothing can be recorded, and the journal — written as each change committed
+// — lets the next publish tell the deployment's changes apart.
+func settle(ctx context.Context, conn *pgx.Conn, jr *journal.Recorder, req Request, out *Result, cause error) error {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	// Leave the transaction or the role the failure may have left open.
+	_, _ = conn.Exec(cctx, "ROLLBACK")
+	_, _ = conn.Exec(cctx, "RESET ROLE")
+	var bl int64
+	if after, err := introspect.Introspect(cctx, conn, introspect.Options{}); err == nil {
+		if b, err := drift.RecordFor(cctx, conn, after, dbconn.Redact(req.Source)+" (stopped part-way)", req.Generator, jr.ID); err == nil {
+			bl = b.ID
+			if out != nil {
+				out.Baseline = b
+			}
+		}
+	}
+	// The journal keeps what went wrong, not what to do about it.
+	reason := cause.Error()
+	var ae *ApplyError
+	if errors.As(cause, &ae) {
+		ae.Recorded = bl != 0
+		reason = fmt.Sprintf("stopped after %d of %d statement(s): %v", ae.Applied, ae.Total, ae.Err)
+	}
+	_ = jr.Fail(cctx, reason, bl)
+	return cause
 }
 
 // ownerRights checks that the session can do what the migration asks of it

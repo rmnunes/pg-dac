@@ -29,6 +29,7 @@ import (
 	"github.com/rmnunes/pg-dac/internal/publish"
 	"github.com/rmnunes/pg-dac/internal/source"
 	"github.com/rmnunes/pg-dac/internal/sqlgen"
+	"github.com/rmnunes/pg-dac/internal/validate"
 )
 
 // newServeCmd runs pg-dac as a local daemon: it keeps ONE embedded scratch
@@ -604,8 +605,9 @@ func (d *daemon) publish(w http.ResponseWriter, r *http.Request) {
 			}
 			warnings = append(warnings, tagWarnings(side, msgs)...)
 		},
-		Drift:  func(msg string) { warnings = append(warnings, sideWarning{Side: "target", Message: msg}) },
-		Rename: func(desc string) { progress("-- refactorlog: " + desc) },
+		Drift:   func(msg string) { warnings = append(warnings, sideWarning{Side: "target", Message: msg}) },
+		Resumed: func(msg string) { warnings = append(warnings, sideWarning{Side: "target", Message: msg}) },
+		Rename:  func(desc string) { progress("-- refactorlog: " + desc) },
 		Planned: func(res *engine.Result, pre, post []deploy.Script) {
 			total = len(res.Statements)
 			send("start", map[string]any{"statementCount": total, "dataLoss": res.HasDataLoss(),
@@ -662,24 +664,12 @@ func (d *daemon) drift(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, err)
 		return
 	}
-	rep, err := drift.Check(d.ctx, conn, current)
+	rep, err := drift.CheckWith(d.ctx, conn, current, drift.CheckOptions{Replay: validate.Replay})
 	if err != nil {
 		badRequest(w, err)
 		return
 	}
-	out := map[string]any{"drifted": rep.Drifted, "currentSha256": rep.CurrentSHA256}
-	if rep.Baseline != nil {
-		out["baseline"] = map[string]any{"id": rep.Baseline.ID, "recordedAt": rep.Baseline.RecordedAt, "source": rep.Baseline.Source, "sha256": rep.Baseline.SHA256}
-	}
-	if rep.Changes != nil {
-		doc, err := rep.Changes.PlanDoc()
-		if err != nil {
-			fail(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		out["changes"] = doc
-	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, driftJSONOf(rep))
 }
 
 // --- helpers ---

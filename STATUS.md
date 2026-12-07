@@ -1,6 +1,6 @@
 # pg-dac — Project Status & Roadmap
 
-_Last updated: 2026-11-24 — **v0.9.8**, the release candidate on the way to 1.0. Work packages WP0–WP8 are complete; see [Roadmap](#roadmap) for what comes next._
+_Last updated: 2026-12-07 — **v0.9.9**, the release candidate on the way to 1.0. Work packages WP0–WP8 are complete; see [Roadmap](#roadmap) for what comes next._
 
 A **DACPAC / SqlPackage-equivalent for PostgreSQL**: compare schemas, generate dependency-ordered
 lock-safe migration scripts, package a schema into a portable **signed `.pgdac` artifact**, and
@@ -37,6 +37,7 @@ publish — via a CLI, a local daemon, a declarative project model, and a Tauri 
 | Index rebuild without a gap | ✅ A changed index is built `CONCURRENTLY` under a temporary name while the current one serves, then swapped in (drop old, rename); an index left under its rebuild name by an interrupted run is removed whatever the drop policy; offline or partitioned: drop + create in one transaction, the drop `IF EXISTS` (WP8 follow-up) |
 | Refactorlog (renames without drop + create) | ✅ `refactorlog.json` + `pg-dac refactor rename`; applied as `ALTER … RENAME`, recorded per target in `pgdac.refactorlog` (WP4) |
 | Drift detection / `BlockWhenDriftDetected` | ✅ Every publish records a baseline in `pgdac.baseline`; `pg-dac drift` (exit 2 on drift), `pg-dac baseline`; publish refuses a drifted target unless `--allow-drift` (WP4) |
+| Publishes that stop part-way | ✅ Deployment journal (`pgdac.deployment`, `pgdac.deployment_step`): each statement marked done in its own transaction; a caught failure records the state reached as the baseline; after a killed process or lost connection the next publish or `drift` replays the journal in a scratch database to tell its changes from drift; one publish at a time (advisory lock); `pg-dac history`; baselines carry their model level, so an upgrade is not drift (0.9.9) |
 | Lint | ✅ `pg-dac lint` — hazards by code/severity/object, exit 2 at or above `--fail-on` (WP4) |
 | GUI dependency-gated include/exclude | ✅ Excluding an object excludes what depends on it; including brings dependencies back; new options (signer key, deploy scripts, drift); engine format/version handshake (WP4) |
 | CLI + GUI coexistence (embedded PostgreSQL) | ✅ Complete binaries cache is reused, not re-extracted (the library's `pg_ctl` check missed `.exe` on Windows) (WP4) |
@@ -351,6 +352,7 @@ Roles are cluster objects: never created or dropped, only required to exist.
 | 0.9.6 (2026-11-23) | Defaults, CHECK constraints, indexes and policies recreated around a function the migration drops; release workflow without macOS CLI builds, with a dry run |
 | 0.9.7 (2026-11-23) | Default privileges (`ALTER DEFAULT PRIVILEGES`) managed |
 | 0.9.8 (2026-11-24) | The project's owner (`owner:`): objects built and published as it, reassigned to it when allowed; a source's revoke of a built-in default always applies |
+| 0.9.9 (2026-12-07) | A publish that stops part-way never turns its own changes into drift (deployment journal, replay after a killed run); one publish at a time; `pg-dac history`; upgrading pg-dac is not drift |
 
 **1.0** is cut when the first production pilot completes without a correctness change
 (CHANGELOG.md). Problems the pilot finds are fixed with a regression test and a patch release.
@@ -380,7 +382,7 @@ Roles are cluster objects: never created or dropped, only required to exist.
 
 ```
 pg-dac/
-  cmd/pg-dac/            CLI + verbs: diff script report plan lint publish build extract inspect serve init refactor drift baseline export import
+  cmd/pg-dac/            CLI + verbs: diff script report plan lint publish build extract inspect serve init refactor drift baseline history export import
   .github/workflows/     CI (Go matrix + embedded-PG integration + GUI + cargo) and tag-driven release
   internal/
     model/              canonical schema model (+ JSON); lookups, identity-sequence predicate
@@ -396,7 +398,8 @@ pg-dac/
     artifact/           .pgdac read/write (format 4: signed manifest, deploy parts, grants), Merkle, Ed25519 signing, trusted_keys
     deploy/             pre/post-deploy scripts, dropPolicy and refactorlog from a project or artifact; publish runs them
     refactor/           refactorlog.json: renames applied as ALTER … RENAME, recorded in pgdac.refactorlog
-    drift/              baselines in pgdac.baseline; drift detection and explanation
+    drift/              baselines in pgdac.baseline; drift detection and explanation (replaying an interrupted deployment)
+    journal/            the deployment journal (pgdac.deployment, pgdac.deployment_step) and the publish lock
     project/            pgdac.yaml manifest (+ doublestar globs)
     source/             resolve any source spec → model; OptionsFor (schemas, target major, signer trust)
     dbconn/             live-database connect with retry of transient failures

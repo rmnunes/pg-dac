@@ -4,6 +4,45 @@ All notable changes to pg-dac. The format follows Keep a Changelog; versions fol
 `0.9.0` is the release candidate for production rollout; `1.0.0` is cut after the first
 production pilot completes without a correctness change.
 
+## 0.9.9 — 2026-12-07
+
+### Fixed
+- **A publish that stopped part-way turned its own changes into drift.** Without
+  `--single-transaction` each statement commits on its own, but the baseline was only recorded
+  after a full success. A publish that failed part-way left the statements it had applied without
+  a baseline, and the next publish refused them as changes made outside pg-dac, although the
+  failure message said to publish again to resume.
+  - **Deployment journal.** Each publish is recorded in `pgdac.deployment`, and each of its steps
+    in `pgdac.deployment_step`. A statement is marked done in the same transaction as the
+    statement, so no change can commit unrecorded, whatever happens to the process. A statement
+    that cannot run in a transaction and a deploy script are marked before and after. Script
+    text is not stored (it can hold secrets).
+  - **A caught failure** records the state the target reached as its baseline, and the error says
+    so: publishing again resumes from it.
+  - **A killed process or a lost connection** leaves the deployment marked running. The next
+    `publish` or `drift` rebuilds, in a scratch database, the state its committed steps produce
+    from the last baseline and compares the target with that: only the rest is drift. The
+    publish notes which deployment it resumes; the drift report says what it did not count.
+- **Upgrading pg-dac showed drift.** A baseline recorded before 0.9.7 had no default privileges,
+  so a newer pg-dac reported every default privilege as a change made outside pg-dac. Baselines
+  now record the model level they were read at (older ones are dated by their generator), and are
+  compared only on what that level reads.
+
+### Added
+- **One publish at a time.** A publish takes a session-level advisory lock on the target and
+  refuses while another one holds it, naming that session. A dry run reads anyway, with a warning.
+- **`pg-dac history --from <db>`** lists the publishes (when, as whom, from what, how many steps,
+  how each ended) and the baselines a database recorded.
+- `drift --format json` and the daemon's `/drift` report the interrupted deployment, the changes
+  it made, and a publish running right now.
+
+### Changed
+- The journal is created before the first change, so a deploying role that cannot write schema
+  `pgdac` is refused before anything runs (it used to fail after the migration, recording the
+  baseline). The refusal names the grant that fixes it, or `--no-baseline`.
+- The first publish to a target, and one that accepts drift, first record the target's state as
+  a baseline, so every deployment starts from a recorded state.
+
 ## 0.9.8 — 2026-11-24
 
 ### Added

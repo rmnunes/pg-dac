@@ -38,7 +38,10 @@ pg-dac publish --from "$DSN" --to "app-$GIT_SHA.pgdac" --require-key "$KEY" --va
   real one starts.
 - `publish` refuses data loss and unsupported changes unless `--allow-hazards`, refuses a drifted
   target unless `--allow-drift`, and refuses a grant to a role the target lacks unless a pre-deploy
-  script provisions it. It records a baseline after every successful run.
+  script provisions it. It records a baseline after every successful run, and after a run that
+  failed part-way (the state it reached), so publishing again resumes without `--allow-drift`.
+  If the process was killed or lost its connection, the next publish recognizes that
+  deployment's changes from its journal. `pg-dac history` lists what ran.
 - `--single-transaction` makes the migration atomic where PostgreSQL allows: `CONCURRENTLY`
   statements (online index builds) cannot be inside a transaction and run between transactional
   batches. For a strictly atomic migration use `--no-online` as well and accept the locks.
@@ -71,8 +74,9 @@ pg-dac publish --from "$DSN" --to "app-$GIT_SHA.pgdac" --require-key "$KEY" --va
 ## 5. Observability and audit
 
 - `pg-dac report --format json` and `pg-dac plan` give machine-readable plans for review systems.
-- `pgdac.baseline` holds every published model with its SHA-256 and source; `pgdac.refactorlog`
-  the renames applied. `pg-dac drift` compares the live catalog with the last baseline.
+- `pgdac.baseline` holds every published model with its SHA-256 and source; `pgdac.deployment`
+  and `pgdac.deployment_step` every publish and each step it ran; `pgdac.refactorlog` the renames
+  applied. `pg-dac drift` compares the live catalog with the last baseline.
 - Every artifact and archive is Merkle-hashed and Ed25519-signed; `inspect` verifies both.
 
 ## 6. Known limits to plan around

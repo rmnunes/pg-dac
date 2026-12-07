@@ -48,7 +48,40 @@ type Options struct {
 	// migration is one transaction, and with them enabled it is as atomic as
 	// PostgreSQL allows.
 	SingleTransaction bool
+	// Journal, when set, records each statement in the target's deployment
+	// journal as it commits (see internal/journal): a transactional statement
+	// runs in an explicit transaction together with its mark, so it can never
+	// commit unrecorded; any other statement is marked started before it runs
+	// and done after.
+	Journal Journal
 }
+
+// Journal records the statements of one ApplyStream call by index.
+type Journal interface {
+	// DoneSQL returns the statement that marks statement i done, run inside
+	// the statement's own transaction.
+	DoneSQL(i int) string
+	// Started and Done mark statement i on their own, around a statement that
+	// cannot share a transaction with its mark.
+	Started(ctx context.Context, i int) error
+	Done(ctx context.Context, i int) error
+}
+
+// JournalError reports a statement the deployment journal failed to record.
+// Committed tells whether the statement itself committed before the failure.
+type JournalError struct {
+	Committed bool
+	Err       error
+}
+
+func (e *JournalError) Error() string {
+	if e.Committed {
+		return fmt.Sprintf("the statement applied but the deployment journal could not record it: %v", e.Err)
+	}
+	return fmt.Sprintf("the deployment journal could not record the statement (it was rolled back): %v", e.Err)
+}
+
+func (e *JournalError) Unwrap() error { return e.Err }
 
 // DefaultOptions returns sensible production defaults: a short lock_timeout with
 // a handful of jittered retries. statement_timeout is intentionally left
@@ -100,12 +133,74 @@ func ApplyStream(ctx context.Context, conn Execer, stmts []sqlgen.Statement, opt
 		if onStmt != nil {
 			onStmt(i+1, len(stmts), s)
 		}
-		if err := runWithRetry(ctx, conn, s.SQL, opts); err != nil {
+		if err := runStep(ctx, conn, stmts, i, opts); err != nil {
+			var jerr *JournalError
+			if errors.As(err, &jerr) {
+				if jerr.Committed {
+					applied++
+				}
+				return applied, err
+			}
 			return applied, statementError("statement failed", s.SQL, err)
 		}
 		applied++
 	}
 	return applied, nil
+}
+
+// runStep runs stmts[i] on its own, with its journal mark when a journal is
+// set. Journal failures come back as *JournalError.
+func runStep(ctx context.Context, conn Execer, stmts []sqlgen.Statement, i int, opts Options) error {
+	j := opts.Journal
+	s := stmts[i]
+	switch {
+	case j == nil:
+		return runWithRetry(ctx, conn, s.SQL, opts)
+	case !s.Transactional:
+		if err := j.Started(ctx, i); err != nil {
+			return &JournalError{Err: err}
+		}
+		if err := runWithRetry(ctx, conn, s.SQL, opts); err != nil {
+			return err
+		}
+		if err := j.Done(ctx, i); err != nil {
+			return &JournalError{Committed: true, Err: err}
+		}
+		return nil
+	default:
+		return runMarked(ctx, conn, s.SQL, j.DoneSQL(i), opts)
+	}
+}
+
+// runMarked runs sql and its journal mark in one transaction, retrying the
+// pair after a rollback when a lock timeout aborts the statement.
+func runMarked(ctx context.Context, conn Execer, sql, mark string, opts Options) error {
+	for attempt := 0; ; attempt++ {
+		if _, err := conn.Exec(ctx, "BEGIN"); err != nil {
+			return fmt.Errorf("begin transaction: %w", err)
+		}
+		_, err := conn.Exec(ctx, sql)
+		if err == nil {
+			if _, jerr := conn.Exec(ctx, mark); jerr != nil {
+				_, _ = conn.Exec(ctx, "ROLLBACK")
+				return &JournalError{Err: jerr}
+			}
+			// A deferred constraint fails here: the statement did not apply.
+			_, err = conn.Exec(ctx, "COMMIT")
+			if err == nil {
+				return nil
+			}
+		}
+		_, _ = conn.Exec(ctx, "ROLLBACK")
+		if !isLockTimeout(err) || attempt >= opts.MaxRetries {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(backoff(opts, attempt)):
+		}
+	}
 }
 
 // statementError wraps the failure of one statement: what was being done, the
@@ -143,7 +238,14 @@ func applyBatched(ctx context.Context, conn Execer, stmts []sqlgen.Statement, op
 			if onStmt != nil {
 				onStmt(i+1, len(stmts), stmts[i])
 			}
-			if err := runWithRetry(ctx, conn, stmts[i].SQL, opts); err != nil {
+			if err := runStep(ctx, conn, stmts, i, opts); err != nil {
+				var jerr *JournalError
+				if errors.As(err, &jerr) {
+					if jerr.Committed {
+						applied++
+					}
+					return applied, err
+				}
 				return applied, statementError("statement failed", stmts[i].SQL, err)
 			}
 			applied++
@@ -179,6 +281,12 @@ func runBatch(ctx context.Context, conn Execer, stmts []sqlgen.Statement, from, 
 			if _, err := conn.Exec(ctx, stmts[k].SQL); err != nil {
 				failed, failedAt = err, k
 				break
+			}
+			if opts.Journal != nil {
+				if _, err := conn.Exec(ctx, opts.Journal.DoneSQL(k)); err != nil {
+					_, _ = conn.Exec(ctx, "ROLLBACK")
+					return &JournalError{Err: err}
+				}
 			}
 		}
 		if failed == nil {

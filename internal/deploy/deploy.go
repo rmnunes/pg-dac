@@ -315,16 +315,41 @@ func ApplyDropPolicy(opts *engine.Options, policy string) {
 // variables. Scripts are plain SQL — psql meta-commands such as \i cannot run
 // server-side.
 func Run(ctx context.Context, conn *pgx.Conn, scripts []Script, vars map[string]string, onScript func(name string)) error {
-	for _, s := range scripts {
-		if onScript != nil {
-			onScript(s.Name)
+	return RunWith(ctx, conn, scripts, vars, Hooks{OnScript: onScript})
+}
+
+// Hooks observe and journal the scripts RunWith runs; every field is optional.
+type Hooks struct {
+	// OnScript reports a script about to run.
+	OnScript func(name string)
+	// Before runs before script i (its text with the variables substituted)
+	// and After once it succeeded; an error from either stops the run.
+	Before func(i int, sql string) error
+	After  func(i int) error
+}
+
+// RunWith is Run with hooks around each script.
+func RunWith(ctx context.Context, conn *pgx.Conn, scripts []Script, vars map[string]string, h Hooks) error {
+	for i, s := range scripts {
+		if h.OnScript != nil {
+			h.OnScript(s.Name)
 		}
 		sql, err := Substitute(s.SQL, vars)
 		if err != nil {
 			return fmt.Errorf("%s: %w", s.Name, err)
 		}
+		if h.Before != nil {
+			if err := h.Before(i, sql); err != nil {
+				return fmt.Errorf("deploy script %s: %w", s.Name, err)
+			}
+		}
 		if err := execute.ApplyScript(ctx, conn, sql); err != nil {
 			return fmt.Errorf("deploy script %s: %w", s.Name, err)
+		}
+		if h.After != nil {
+			if err := h.After(i); err != nil {
+				return fmt.Errorf("deploy script %s applied, but: %w", s.Name, err)
+			}
 		}
 	}
 	return nil

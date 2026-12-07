@@ -10,7 +10,9 @@ import (
 	"github.com/rmnunes/pg-dac/internal/dbconn"
 	"github.com/rmnunes/pg-dac/internal/drift"
 	"github.com/rmnunes/pg-dac/internal/introspect"
+	"github.com/rmnunes/pg-dac/internal/publish"
 	"github.com/rmnunes/pg-dac/internal/source"
+	"github.com/rmnunes/pg-dac/internal/validate"
 )
 
 // exitDrift is the exit code `drift` returns when the target has drifted, so a
@@ -40,7 +42,9 @@ func newDriftCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("introspect: %w", err)
 			}
-			rep, err := drift.Check(ctx, conn, current)
+			// A deployment that stopped part-way is replayed in a scratch
+			// database to tell its changes apart from drift.
+			rep, err := drift.CheckWith(ctx, conn, current, drift.CheckOptions{Replay: validate.Replay})
 			if err != nil {
 				return err
 			}
@@ -58,9 +62,13 @@ func newDriftCmd() *cobra.Command {
 				case !rep.Drifted:
 					fmt.Fprintf(w, "No drift: the target matches baseline #%d recorded %s from %s.\n",
 						rep.Baseline.ID, rep.Baseline.RecordedAt.Format(time.RFC3339), rep.Baseline.Source)
+					if note := publish.ResumeNote(rep); note != "" {
+						fmt.Fprintf(w, "Since then %s.\n", note)
+					}
 				default:
-					fmt.Fprintf(w, "DRIFT DETECTED since baseline #%d recorded %s from %s — %d change(s) made outside pg-dac:\n\n",
-						rep.Baseline.ID, rep.Baseline.RecordedAt.Format(time.RFC3339), rep.Baseline.Source, len(rep.Changes.Plan.Ops))
+					fmt.Fprintf(w, "DRIFT DETECTED since baseline #%d recorded %s from %s — %d change(s) made outside pg-dac%s:\n\n",
+						rep.Baseline.ID, rep.Baseline.RecordedAt.Format(time.RFC3339), rep.Baseline.Source, len(rep.Changes.Plan.Ops),
+						publish.DriftContext(rep))
 					fmt.Fprint(w, rep.Changes.Report().Text())
 				}
 			}
@@ -123,6 +131,26 @@ type driftJSON struct {
 	CurrentSHA256 string          `json:"currentSha256"`
 	Baseline      *baselineJSON   `json:"baseline,omitempty"`
 	Changes       json.RawMessage `json:"changes,omitempty"`
+	// Interrupted is the deployment that stopped part-way after the
+	// baseline; its own changes are not counted as drift (ownChanges).
+	Interrupted *deploymentJSON `json:"interrupted,omitempty"`
+	OwnChanges  int             `json:"ownChanges,omitempty"`
+	ReplayError string          `json:"replayError,omitempty"`
+	Unreplayed  []string        `json:"unreplayedScripts,omitempty"`
+	// InProgressPID is the backend of a publish running right now.
+	InProgressPID int `json:"inProgressPid,omitempty"`
+}
+
+type deploymentJSON struct {
+	ID        int64  `json:"id"`
+	StartedAt string `json:"startedAt"`
+	Status    string `json:"status"`
+	Source    string `json:"source"`
+	Generator string `json:"generator"`
+	Deployer  string `json:"deployer"`
+	Done      int    `json:"stepsDone"`
+	Total     int    `json:"steps"`
+	Error     string `json:"error,omitempty"`
 }
 
 type baselineJSON struct {
@@ -143,6 +171,18 @@ func driftJSONOf(rep *drift.Report) driftJSON {
 				out.Changes = b
 			}
 		}
+	}
+	if d := rep.Interrupted; d != nil {
+		out.Interrupted = &deploymentJSON{ID: d.ID, StartedAt: d.StartedAt.Format(time.RFC3339), Status: d.Status,
+			Source: d.Source, Generator: d.Generator, Deployer: d.Deployer, Done: d.Done, Total: d.Total, Error: d.Error}
+		out.OwnChanges = rep.Own
+		out.Unreplayed = rep.Unreplayed
+		if rep.ReplayErr != nil {
+			out.ReplayError = rep.ReplayErr.Error()
+		}
+	}
+	if rep.InProgress != nil {
+		out.InProgressPID = rep.InProgress.PID
 	}
 	return out
 }
