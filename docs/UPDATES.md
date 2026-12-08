@@ -83,6 +83,15 @@ the installers, and uploads them with `latest.json` to a **draft** release.
 Running apps only see published releases, so **publishing the draft is what
 ships the update**. Check the draft's assets first.
 
+`tauri-action` (v1) writes `latest.json` with GitHub API asset links. Downloads
+through the API count against its limit for unauthenticated callers, 60 an hour
+per IP address, which a team behind one address can use up. The last job,
+`.github/scripts/updater-manifest.py`, swaps in the release's own download links
+(`https://github.com/rmnunes/pg-dac/releases/download/<tag>/<file>`), which have
+no such limit. It also fails the run when the manifest is not right: the version
+is not the tag's, a platform is missing, a signature is empty, or a link names a
+file the release does not have. A failed run leaves the draft unpublished.
+
 Local `pnpm tauri build` does not produce updater artifacts and needs no key;
 the workflow adds them with `--config src-tauri/tauri.release.conf.json`.
 

@@ -148,7 +148,7 @@ comments), and ~30 scenario entries (lossy ones now verified, misses flipped to 
 | N8 lint | `pg-dac lint --from --to [--fail-on error|warning|none] [--format json]` — hazards grouped by code with severity, count and objects; exit 2 when the threshold is hit |
 | N2 GUI gating | Excluding a change auto-excludes every plan change that depends on it (transitively, non-drop), shown disabled with the cause; including a change re-includes its plan dependencies. Options panel gained signer key, skip deploy scripts, allow drift. On start the UI checks the engine's plan format and pinned version |
 | N9 embedded-PG coexistence | Root cause found: the library decides to extract by stat'ing `bin/pg_ctl` without `.exe`, so on Windows every start re-extracted over a running instance's files. The cache now gets an executable `pg_ctl` copy plus a completion marker; incomplete caches are wiped and rebuilt. Test: a second server starts while the first runs |
-| N3 CI / release | `.github/workflows/ci.yml` (Go build/vet/unit on Linux/Windows/macOS, full embedded-PG suite, GUI `tsc` + `vite build`, `cargo check`) and `release.yml` on `v*` tags (tag must equal `ui/PGDAC_VERSION`; CLI for 5 triples with the version stamped; `tauri-action` installers with the matching sidecar; checksummed release assets). `TestVersionsAgree` keeps `ui/PGDAC_VERSION`, `package.json`, `tauri.conf.json`, `Cargo.toml` and the Go default in step |
+| N3 CI / release | `.github/workflows/ci.yml` (Go build/vet/unit on Linux/Windows/macOS, full embedded-PG suite, GUI `tsc` + `vite build`, `cargo check`) and `release.yml` on `v*` tags (tag must equal `ui/PGDAC_VERSION`; CLI for 5 triples with the version stamped; `tauri-action` v1 installers with the matching sidecar; `latest.json` checked and given the release's download links; checksummed release assets). `TestVersionsAgree` keeps `ui/PGDAC_VERSION`, `package.json`, `tauri.conf.json`, `Cargo.toml` and the Go default in step |
 | Reserved schema | pg-dac's bookkeeping lives in schema `pgdac` (PostgreSQL reserves `pg_*`), which introspection never includes in a model |
 
 ---
@@ -360,8 +360,7 @@ Roles are cluster objects: never created or dropped, only required to exist.
 **Next, in order:**
 
 1. **Code signing** for the Windows and macOS installers (needs a signing certificate and an Apple
-   developer account), and **tauri-action v1** in the release workflow (it renames the macOS
-   update bundle and changes the URLs in `latest.json`, so it is tested on its own).
+   developer account).
 
 **Still out of scope or deferred:**
 

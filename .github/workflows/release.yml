@@ -157,7 +157,7 @@ jobs:
       # published, so publishing the draft is what ships the update.
       - name: Build, sign and upload to the draft release
         if: github.event_name == 'push'
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -169,12 +169,12 @@ jobs:
           releaseName: "pg-dac ${{ github.ref_name }}"
           releaseBody: "pg-dac ${{ needs.version.outputs.version }} — CLI binaries and desktop installers. See CHANGELOG.md for what changed."
           releaseDraft: true
-          includeUpdaterJson: true
+          uploadUpdaterJson: true
           updaterJsonPreferNsis: true
       # The dry run: the same build and signatures, kept as workflow artifacts.
       - name: Build and sign (dry run, no release)
         if: github.event_name != 'push'
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -191,12 +191,13 @@ jobs:
           retention-days: 7
 
   cli-assets:
-    name: Attach CLI binaries to the release
+    name: Attach CLI binaries; check the updater manifest
     needs: [version, cli, desktop]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           pattern: pg-dac-*
@@ -204,7 +205,25 @@ jobs:
           path: dist
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS.txt
+      # tauri-action links latest.json to GitHub API asset URLs, which count
+      # against the API's limit for unauthenticated callers (60 an hour per IP
+      # address); the script swaps in the release's download links, as earlier
+      # releases had, and fails the run if the manifest is incomplete, so a
+      # broken one never gets as far as publishing (docs/UPDATES.md).
+      - name: Updater manifest with download links
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p manifest
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50"             --jq "[.[] | select(.tag_name == \"$TAG\" and .draft)][0]" > manifest/release.json
+          ID=$(jq -r '.assets[] | select(.name == "latest.json") | .id' manifest/release.json)
+          if [ -z "$ID" ]; then echo "the draft release for $TAG has no latest.json"; exit 1; fi
+          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$ID" > manifest/latest.in.json
+          python3 .github/scripts/updater-manifest.py manifest/release.json manifest/latest.in.json manifest/latest.json
       - uses: softprops/action-gh-release@v3
         with:
           draft: true
-          files: dist/*
+          files: |
+            dist/*
+            manifest/latest.json
