@@ -31,15 +31,18 @@ func TestPartitionAttachDetachOnPopulatedDatabase(t *testing.T) {
 
 	// The partitioned table both sides share: a key, a CHECK, a NOT NULL, an
 	// index, a row trigger and a foreign key, all of which a partition takes
-	// from it.
+	// from it. The trigger logs each inserted row, so a partition that ends up
+	// with no trigger or with two shows in the log. It fires AFTER the insert:
+	// PostgreSQL 11 and 12 take no BEFORE ROW trigger on a partitioned table.
 	const parent = `
 CREATE TABLE kinds(k text PRIMARY KEY);
 INSERT INTO kinds VALUES ('a'), ('b');
-CREATE FUNCTION stamp() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN NEW.v := NEW.v || '+'; RETURN NEW; END$$;
+CREATE TABLE stamped(id int);
+CREATE FUNCTION stamp() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN INSERT INTO stamped VALUES (NEW.id); RETURN NULL; END$$;
 CREATE TABLE m(id int NOT NULL, d date NOT NULL, v text NOT NULL, k text REFERENCES kinds(k),
   CONSTRAINT m_pk PRIMARY KEY (id, d), CONSTRAINT v_nonempty CHECK (v <> '')) PARTITION BY RANGE (d);
 CREATE INDEX m_v ON m(v);
-CREATE TRIGGER m_stamp BEFORE INSERT ON m FOR EACH ROW EXECUTE FUNCTION stamp();
+CREATE TRIGGER m_stamp AFTER INSERT ON m FOR EACH ROW EXECUTE FUNCTION stamp();
 CREATE TABLE m_2023 PARTITION OF m FOR VALUES FROM ('2023-01-01') TO ('2024-01-01');`
 
 	cases := []struct {
@@ -54,15 +57,20 @@ CREATE TABLE m_2023 PARTITION OF m FOR VALUES FROM ('2023-01-01') TO ('2024-01-0
 		from: parent + `
 CREATE TABLE m_2024(id int NOT NULL, d date, v text, k text, extra int, CONSTRAINT m_2024_key PRIMARY KEY (id, d));
 CREATE INDEX m_2024_v ON m_2024(v);
-CREATE TRIGGER m_stamp BEFORE INSERT ON m_2024 FOR EACH ROW EXECUTE FUNCTION stamp();
+CREATE TRIGGER m_stamp AFTER INSERT ON m_2024 FOR EACH ROW EXECUTE FUNCTION stamp();
 INSERT INTO m_2024 VALUES (1, '2024-03-01', 'x', 'a', 7), (2, '2024-06-01', 'y', NULL, 8);`,
 		desired: parent + `
 CREATE TABLE m_2024 PARTITION OF m FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');`,
 		wantOps: []string{"DROP COLUMN \"extra\"", "ALTER COLUMN \"v\" SET NOT NULL", "ADD CONSTRAINT \"v_nonempty\"",
 			"DROP TRIGGER \"m_stamp\"", "ATTACH PARTITION \"public\".\"m_2024\" FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')"},
 		check: func(t *testing.T, conn *pgx.Conn) {
-			wantRows(t, ctx, conn, `SELECT string_agg(id || ':' || v, ' ' ORDER BY id) FROM m WHERE d >= '2024-01-01'`, "1:x+ 2:y+")
+			wantRows(t, ctx, conn, `SELECT string_agg(id || ':' || v, ' ' ORDER BY id) FROM m WHERE d >= '2024-01-01'`, "1:x 2:y")
 			wantRows(t, ctx, conn, `SELECT count(*)::text FROM pg_class WHERE relname IN ('m_2024_key', 'm_2024_v')`, "2")
+			// m's trigger fires once for the attached partition: its own copy is gone.
+			if _, err := conn.Exec(ctx, `INSERT INTO m VALUES (3, '2024-09-01', 'w', 'b')`); err != nil {
+				t.Fatal(err)
+			}
+			wantRows(t, ctx, conn, `SELECT count(*)::text FROM stamped WHERE id = 3`, "1")
 		},
 	}, {
 		// A partition moves to a wider bound and keeps its rows.
@@ -74,10 +82,11 @@ INSERT INTO m VALUES (1, '2024-03-01', 'x', 'a');`,
 CREATE TABLE m_2024 PARTITION OF m FOR VALUES FROM ('2024-01-01') TO ('2026-01-01');`,
 		wantOps: []string{"DETACH PARTITION \"public\".\"m_2024\"", "ATTACH PARTITION \"public\".\"m_2024\" FOR VALUES FROM ('2024-01-01') TO ('2026-01-01')"},
 		check: func(t *testing.T, conn *pgx.Conn) {
-			wantRows(t, ctx, conn, `SELECT string_agg(id || ':' || v, ' ') FROM m_2024`, "1:x+")
+			wantRows(t, ctx, conn, `SELECT string_agg(id || ':' || v, ' ') FROM m_2024`, "1:x")
 			if _, err := conn.Exec(ctx, `INSERT INTO m VALUES (2, '2025-06-01', 'z', 'b')`); err != nil {
 				t.Fatalf("the wider bound must take 2025 rows: %v", err)
 			}
+			wantRows(t, ctx, conn, `SELECT count(*)::text FROM stamped WHERE id = 2`, "1")
 		},
 	}, {
 		// A partition becomes a table of its own: what it held through m is
@@ -92,9 +101,14 @@ CREATE TABLE m_2024(id int NOT NULL, d date NOT NULL, v text NOT NULL, k text RE
   CONSTRAINT m_2024_pkey PRIMARY KEY (id, d), CONSTRAINT archived_v CHECK (v <> ''));`,
 		wantOps: []string{"DETACH PARTITION \"public\".\"m_2024\"", "DROP CONSTRAINT \"v_nonempty\"", "ADD CONSTRAINT \"archived_v\"", "DROP INDEX"},
 		check: func(t *testing.T, conn *pgx.Conn) {
-			wantRows(t, ctx, conn, `SELECT string_agg(id || ':' || v, ' ') FROM m_2024`, "1:x+")
+			wantRows(t, ctx, conn, `SELECT string_agg(id || ':' || v, ' ') FROM m_2024`, "1:x")
 			wantRows(t, ctx, conn, `SELECT count(*)::text FROM m WHERE d >= '2024-01-01'`, "0")
 			wantRows(t, ctx, conn, `SELECT relispartition::text FROM pg_class WHERE relname = 'm_2024'`, "false")
+			// The table of its own keeps no copy of m's trigger.
+			if _, err := conn.Exec(ctx, `INSERT INTO m_2024 VALUES (5, '2024-05-01', 'v', 'a')`); err != nil {
+				t.Fatal(err)
+			}
+			wantRows(t, ctx, conn, `SELECT count(*)::text FROM stamped WHERE id = 5`, "0")
 		},
 	}, {
 		// A partition moves to another partitioned table with one more column.
@@ -110,7 +124,7 @@ CREATE TABLE archive(id int NOT NULL, d date NOT NULL, v text NOT NULL, k text, 
 CREATE TABLE m_2024 PARTITION OF archive FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');`,
 		wantOps: []string{"DETACH PARTITION \"public\".\"m_2024\"", "ADD COLUMN \"note\"", "ATTACH PARTITION \"public\".\"m_2024\""},
 		check: func(t *testing.T, conn *pgx.Conn) {
-			wantRows(t, ctx, conn, `SELECT string_agg(id || ':' || v, ' ') FROM archive`, "1:x+")
+			wantRows(t, ctx, conn, `SELECT string_agg(id || ':' || v, ' ') FROM archive`, "1:x")
 			wantRows(t, ctx, conn, `SELECT count(*)::text FROM m WHERE d >= '2024-01-01'`, "0")
 		},
 	}}
