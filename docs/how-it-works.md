@@ -70,9 +70,9 @@ Every gate below runs in `go test ./...` (and in CI on every push):
   built, published into an empty scratch database, re-introspected, and must show no residual;
   the script must be byte-identical across repeated compares; the model must survive a trip
   through a signed `.pgdac`.
-- **Scenario matrix** (`internal/engine/scenarios_test.go`): the migrations from the audit, each
-  tagged `ok`, `fail` (known gap, with the work package that fixes it) or `miss` (attribute not yet
-  modeled). A gap that starts passing makes the test tell you to flip its tag.
+- **Scenario matrix** (`internal/engine/scenarios_test.go`): a catalogue of migrations, each
+  applied to a populated scratch database and checked for convergence. A scenario tagged as a
+  known gap that starts passing makes the test tell you to flip its tag.
 - **Introspection invariants** (`internal/introspect`): the model is independent of the session
   `search_path`; `NOT VALID` is a flag, not definition text; function, trigger and view dependency
   edges are recorded; partitioning, view options, trigger state, storage attributes, domains and

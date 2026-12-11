@@ -13,14 +13,7 @@ import (
 // Granting a privilege the grantee already holds is a no-op in PostgreSQL, so
 // an upgrade to WITH GRANT OPTION is a plain GRANT ... WITH GRANT OPTION.
 func renderGrant(op diff.Op) []Statement {
-	var plain, grantable []model.Privilege
-	for _, p := range op.Grant.Privileges {
-		if p.Grantable {
-			grantable = append(grantable, p)
-		} else {
-			plain = append(plain, p)
-		}
-	}
+	plain, grantable := splitGrantable(op.Grant.Privileges)
 	var stmts []Statement
 	add := func(privs []model.Privilege, suffix string) {
 		if len(privs) == 0 {
@@ -31,8 +24,7 @@ func renderGrant(op diff.Op) []Statement {
 			Transactional: true,
 		}
 		if op.MissingRole {
-			s.Hazards = append(s.Hazards, safety.New(safety.MissingRole,
-				"role "+model.QuoteIdent(op.Grant.Grantee)+" does not exist in the target; create it (or list it in the project's roles) before publishing"))
+			s.Hazards = append(s.Hazards, missingRole(op.Grant.Grantee))
 		}
 		stmts = append(stmts, s)
 	}
@@ -44,14 +36,7 @@ func renderGrant(op diff.Op) []Statement {
 // renderRevoke emits REVOKE statements: privileges marked Grantable lose only
 // their grant option, the others are revoked outright.
 func renderRevoke(op diff.Op) []Statement {
-	var full, option []model.Privilege
-	for _, p := range op.Grant.Privileges {
-		if p.Grantable {
-			option = append(option, p)
-		} else {
-			full = append(full, p)
-		}
-	}
+	full, option := splitGrantable(op.Grant.Privileges)
 	var stmts []Statement
 	if len(option) > 0 {
 		stmts = append(stmts, Statement{
@@ -66,6 +51,25 @@ func renderRevoke(op diff.Op) []Statement {
 		})
 	}
 	return stmts
+}
+
+// splitGrantable separates the privileges marked Grantable from the others.
+func splitGrantable(privs []model.Privilege) (plain, grantable []model.Privilege) {
+	for _, p := range privs {
+		if p.Grantable {
+			grantable = append(grantable, p)
+		} else {
+			plain = append(plain, p)
+		}
+	}
+	return plain, grantable
+}
+
+// missingRole is the hazard of a statement naming a role the target cluster
+// does not have.
+func missingRole(role string) safety.Hazard {
+	return safety.New(safety.MissingRole,
+		"role "+model.QuoteIdent(role)+" does not exist in the target; create it (or list it in the project's roles) before publishing")
 }
 
 // privilegeList renders "SELECT, INSERT" or, for a column, `SELECT ("c"), INSERT ("c")`.
@@ -89,16 +93,7 @@ func grantTarget(op diff.Op) string {
 	case model.KindSequence:
 		return "SEQUENCE " + model.QualifiedName(o.Schema, o.Name)
 	case model.KindFunction:
-		kind := "FUNCTION"
-		if op.Function != nil && op.Function.Kind == "procedure" {
-			kind = "PROCEDURE"
-		}
-		// Owner.Name carries the full signature "name(args)".
-		name, args := o.Name, ""
-		if p := strings.IndexByte(name, '('); p >= 0 {
-			name, args = name[:p], name[p:]
-		}
-		return kind + " " + model.QualifiedName(o.Schema, name) + args
+		return routineKeyword(op.Function) + " " + routineSignature(o)
 	case model.KindDomain:
 		return "DOMAIN " + model.QualifiedName(o.Schema, o.Name)
 	case model.KindEnum, model.KindComposite:

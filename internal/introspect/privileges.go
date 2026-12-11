@@ -3,6 +3,7 @@ package introspect
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/rmnunes/pg-dac/internal/model"
 )
@@ -12,8 +13,8 @@ import (
 // so an object that was never granted anything reports PostgreSQL's built-in
 // defaults (PUBLIC's EXECUTE on routines and USAGE on types, for instance) and
 // compares equal to an object whose ACL was materialized by a later GRANT; the
-// owner's own entry is excluded on every object because ownership is not
-// modeled and the owner holds every privilege implicitly. Grants are attached
+// owner's own entry is excluded on every object because the owner holds every
+// privilege implicitly. Grants are attached
 // only to objects the model holds, so extension members and other filtered
 // objects carry none.
 func readPrivileges(ctx context.Context, q Querier, schemas []string, byName map[string]*model.Schema,
@@ -265,10 +266,6 @@ func (a *aclAccumulator) flush() map[string][]model.Grant {
 
 // splitTkey undoes one level of tkey.
 func splitTkey(k string) (string, string) {
-	for i := 0; i < len(k); i++ {
-		if k[i] == '\x1f' {
-			return k[:i], k[i+1:]
-		}
-	}
-	return k, ""
+	a, b, _ := strings.Cut(k, "\x1f")
+	return a, b
 }

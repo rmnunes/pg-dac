@@ -13,7 +13,7 @@ export interface HazardInfo {
   description: string;
 }
 
-export const HAZARDS: Record<string, HazardInfo> = {
+const HAZARDS: Record<string, HazardInfo> = {
   DELETES_DATA: {
     title: "Deletes data",
     short: "data loss",
@@ -91,7 +91,7 @@ export function hazardInfo(code: string): HazardInfo {
 }
 
 const RANK: Record<string, number> = { error: 3, warning: 2, info: 1, "": 0 };
-export const severityRank = (s?: Severity): number => RANK[s ?? ""] ?? 0;
+const severityRank = (s?: Severity): number => RANK[s ?? ""] ?? 0;
 
 /** A change's hazards, most severe first. */
 export function sortedHazards(c: ObjectChange): Hazard[] {

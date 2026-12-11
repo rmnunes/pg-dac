@@ -42,6 +42,12 @@ const (
 	OpDropTable      OpType = "dropTable"
 	OpSetTableLogged OpType = "setTableLogged" // ALTER TABLE ... SET LOGGED / SET UNLOGGED
 	OpSetRelOptions  OpType = "setRelOptions"  // ALTER TABLE ... SET (...) / RESET (...)
+	// OpDetachPartition / OpAttachPartition take an existing table out of its
+	// partitioned table, or make it a partition of one (Op.Table carries the
+	// parent and bound: the target's for a detach, the desired one for an
+	// attach). The rows stay in the table.
+	OpDetachPartition OpType = "detachPartition"
+	OpAttachPartition OpType = "attachPartition"
 
 	OpAddColumn            OpType = "addColumn"
 	OpDropColumn           OpType = "dropColumn"

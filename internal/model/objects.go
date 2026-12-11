@@ -14,8 +14,8 @@ type Privilege struct {
 // Grant is the set of privileges one grantee holds on an object. Grantee "" is
 // PUBLIC. An object's grants are its EFFECTIVE ACL (PostgreSQL's built-in
 // defaults when nothing was ever granted) minus the owner's own entry — the
-// owner holds everything implicitly and ownership is not modeled — and minus
-// the grantor, which is always the deploying role. Privileges are sorted by
+// owner holds everything implicitly — and minus the grantor, which is always
+// the deploying role. Privileges are sorted by
 // Type and an object's grants by Grantee, so equality is positional.
 type Grant struct {
 	Grantee    string      `json:"grantee"`
@@ -137,8 +137,8 @@ func (s *Sequence) Ref() ObjRef { return ObjRef{Kind: KindSequence, Schema: s.Sc
 // QualifiedName returns the schema-qualified, quoted sequence name.
 func (s *Sequence) QualifiedName() string { return QualifiedName(s.Schema, s.Name) }
 
-// IsOwned reports whether the sequence is owned by a column (and thus created
-// implicitly with that column rather than as a standalone object).
+// IsOwned reports whether the sequence is owned by a column (identity or
+// serial).
 func (s *Sequence) IsOwned() bool { return s.OwnedBy != nil }
 
 // Function models a function or procedure (pg_proc, prokind 'f' or 'p').

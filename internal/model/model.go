@@ -3,7 +3,7 @@
 // a .pgdac artifact, or a declarative .sql project) are reduced to this model
 // before diffing, so the diff engine never compares raw SQL text.
 //
-// Design rules (see the project plan):
+// Design rules:
 //   - Objects are keyed on fully-qualified, search_path-normalized NAMES, never
 //     on OIDs (OIDs are not stable across dump/restore).
 //   - Complex objects (constraints, indexes, views, functions) additionally carry
@@ -101,8 +101,7 @@ func (d *Database) Grantees() []string {
 }
 
 // MajorVersion returns the PostgreSQL major version (e.g. 16) derived from
-// TargetVersion, or 0 if unknown. Since PostgreSQL 10 the major version is
-// server_version_num / 10000.
+// TargetVersion (server_version_num / 10000), or 0 if unknown.
 func (d *Database) MajorVersion() int {
 	if d.TargetVersion <= 0 {
 		return 0

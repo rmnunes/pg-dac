@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -74,13 +75,11 @@ type CompareSettings struct {
 	// (default false).
 	IgnoreComments *bool `yaml:"ignoreComments,omitempty"`
 	// Ownership: reassign objects the target has under another owner than
-	// the project's owner: (default true; SSDT's IgnoreAuthorizer inverted).
+	// the project's owner (default true; SSDT's IgnoreAuthorizer inverted).
 	// Off, they keep their owner and pg-dac changes them as the deploying role.
 	Ownership *bool `yaml:"ownership,omitempty"`
 	// ExcludeObjectTypes leaves whole kinds of object out of the comparison
-	// (SSDT's ExcludeObjectTypes): table, view, matview, sequence, function,
-	// enum, domain, compositeType, collation, schema, extension, index,
-	// constraint, trigger, policy, privilege, comment.
+	// (SSDT's ExcludeObjectTypes); the accepted values are ObjectTypes.
 	ExcludeObjectTypes []string `yaml:"excludeObjectTypes,omitempty"`
 }
 
@@ -181,10 +180,10 @@ func Parse(data []byte) (*Manifest, error) {
 	if len(m.Include) == 0 {
 		return nil, fmt.Errorf("%s: 'include' must list at least one glob", ManifestName)
 	}
-	if m.Compare != nil && m.Compare.ColumnOrder != "" && !ValidColumnOrder(m.Compare.ColumnOrder) {
-		return nil, fmt.Errorf("%s: compare.columnOrder must be one of %v, got %q", ManifestName, ColumnOrderPolicies, m.Compare.ColumnOrder)
-	}
 	if m.Compare != nil {
+		if m.Compare.ColumnOrder != "" && !ValidColumnOrder(m.Compare.ColumnOrder) {
+			return nil, fmt.Errorf("%s: compare.columnOrder must be one of %v, got %q", ManifestName, ColumnOrderPolicies, m.Compare.ColumnOrder)
+		}
 		for _, t := range m.Compare.ExcludeObjectTypes {
 			if !ValidObjectType(t) {
 				return nil, fmt.Errorf("%s: compare.excludeObjectTypes has unknown type %q (valid: %v)", ManifestName, t, ObjectTypes)
@@ -199,24 +198,10 @@ var ObjectTypes = []string{"table", "view", "matview", "sequence", "function", "
 	"collation", "schema", "extension", "index", "constraint", "trigger", "policy", "privilege", "defaultPrivilege", "comment"}
 
 // ValidObjectType reports whether t names an excludable object type.
-func ValidObjectType(t string) bool {
-	for _, v := range ObjectTypes {
-		if v == t {
-			return true
-		}
-	}
-	return false
-}
+func ValidObjectType(t string) bool { return slices.Contains(ObjectTypes, t) }
 
 // ValidColumnOrder reports whether p is an accepted column-order policy.
-func ValidColumnOrder(p string) bool {
-	for _, v := range ColumnOrderPolicies {
-		if v == p {
-			return true
-		}
-	}
-	return false
-}
+func ValidColumnOrder(p string) bool { return slices.Contains(ColumnOrderPolicies, p) }
 
 // Save writes the manifest to dir/pgdac.yaml.
 func (m *Manifest) Save(dir string) error {
@@ -242,13 +227,6 @@ func (m *Manifest) PreDeployFiles(dir string) ([]string, error) {
 }
 func (m *Manifest) PostDeployFiles(dir string) ([]string, error) {
 	return m.resolveGlobs(dir, m.PostDeploy)
-}
-
-// AllFiles returns every project file in full deploy order: preDeploy, then the
-// include globs, then postDeploy.
-func (m *Manifest) AllFiles(dir string) ([]string, error) {
-	globs := append(append(append([]string{}, m.PreDeploy...), m.Include...), m.PostDeploy...)
-	return m.resolveGlobs(dir, globs)
 }
 
 // resolveGlobs expands an ordered glob list relative to dir, removing excludes

@@ -37,6 +37,23 @@ type Table struct {
 	Indexes     []*Index      `json:"indexes,omitempty"`
 	Triggers    []*Trigger    `json:"triggers,omitempty"`
 	Policies    []*Policy     `json:"policies,omitempty"`
+
+	// Inherited is what a partition read from a live database holds through
+	// its parent. It is never compared (it is the parent's) and never saved:
+	// the diff uses it only to know what the table becomes when it is
+	// detached. Nil for anything but a partition read from a catalog.
+	Inherited *Inherited `json:"-"`
+}
+
+// Inherited lists a partition's columns as they are on the partition, and the
+// constraints and indexes it holds because its parent has them (created with
+// the partition, or merged with the partition's own when it was attached).
+// After DETACH PARTITION all of them stay on the table as its own, under the
+// names they have here.
+type Inherited struct {
+	Columns     []*Column
+	Constraints []*Constraint
+	Indexes     []*Index
 }
 
 // PartitionParent names the partitioned table a partition belongs to and the
@@ -46,6 +63,32 @@ type PartitionParent struct {
 	Schema string `json:"schema"`
 	Table  string `json:"table"`
 	Bound  string `json:"bound"`
+}
+
+// TakeInherited copies each partition's Inherited from src, matching tables by
+// name: models copied through their JSON (which leaves it out) get it back.
+func (d *Database) TakeInherited(src *Database) {
+	if d == nil || src == nil || d == src {
+		return
+	}
+	inh := map[string]*Inherited{}
+	for _, s := range src.Schemas {
+		for _, t := range s.Tables {
+			if t.Inherited != nil {
+				inh[t.Ref().Key()] = t.Inherited
+			}
+		}
+	}
+	if len(inh) == 0 {
+		return
+	}
+	for _, s := range d.Schemas {
+		for _, t := range s.Tables {
+			if i, ok := inh[t.Ref().Key()]; ok {
+				t.Inherited = i
+			}
+		}
+	}
 }
 
 // Ref returns a dependency-graph reference to this table.
@@ -197,7 +240,8 @@ type Constraint struct {
 	RefColumns []string `json:"refColumns,omitempty"`
 
 	// Validated is false for a constraint added but not yet validated (NOT VALID).
-	// pg-dac normally adds FK/CHECK constraints as NOT VALID then VALIDATEs them.
+	// With online rewrites pg-dac adds FK/CHECK constraints NOT VALID and
+	// VALIDATEs them in a separate step.
 	Validated bool `json:"validated"`
 
 	Deferrable        bool `json:"deferrable,omitempty"`
@@ -210,8 +254,8 @@ type Constraint struct {
 	DependsOn []ObjRef `json:"dependsOn,omitempty"`
 }
 
-// Ref returns a dependency-graph reference to the referenced table of a foreign
-// key, or the zero ObjRef for non-FK constraints.
+// ForeignTableRef returns the table a foreign key references, or false for any
+// other constraint.
 func (c *Constraint) ForeignTableRef() (ObjRef, bool) {
 	if c.Type != ConstraintForeignKey || c.RefTable == "" {
 		return ObjRef{}, false

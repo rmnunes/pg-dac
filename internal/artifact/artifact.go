@@ -119,7 +119,7 @@ type Opened struct {
 	Model       *model.Database
 	IntegrityOK bool // every part hash matched and the Merkle root recomputed
 	Signed      bool
-	SignatureOK bool // the signature verified (whole manifest for format 3+, Merkle root before)
+	SignatureOK bool // the signature over the whole manifest verified
 	// Parts holds every archived file by name (including deploy scripts).
 	Parts map[string][]byte
 }
@@ -137,9 +137,9 @@ func (o *Opened) Fingerprint() string {
 }
 
 // Open reads a .pgdac, verifies its integrity and signature, and parses the
-// model. A returned error means the archive could not be read or is structurally
-// invalid; integrity/signature outcomes are reported in the result, not as
-// errors, so callers can decide how strict to be.
+// model. A returned error means the archive could not be read, is structurally
+// invalid or is not in the current format; integrity/signature outcomes are
+// reported in the result, not as errors, so callers can decide how strict to be.
 func Open(path string) (*Opened, error) {
 	zr, err := zip.OpenReader(path)
 	if err != nil {
@@ -168,6 +168,9 @@ func Open(path string) (*Opened, error) {
 	var man Manifest
 	if err := json.Unmarshal(manBytes, &man); err != nil {
 		return nil, fmt.Errorf("parse manifest: %w", err)
+	}
+	if err := CheckFormat(path, &man); err != nil {
+		return nil, err
 	}
 
 	integrityOK := true
@@ -240,6 +243,21 @@ func MerkleRoot(leafHexes []string) string { return merkleRoot(leafHexes) }
 // VerifyManifest reports whether a manifest's signature verifies.
 func VerifyManifest(man *Manifest) bool { return verifySignature(man) }
 
+// CheckFormat rejects a manifest written in any layout but FormatVersion: the
+// signature scheme and the model's canonical form are those of the current
+// format only. Shared by the .pgdac and .pgbac readers.
+func CheckFormat(path string, man *Manifest) error {
+	if man.FormatVersion == FormatVersion {
+		return nil
+	}
+	rebuild := "pg-dac build or pg-dac extract"
+	if man.Kind == "pgbac" {
+		rebuild = "pg-dac export"
+	}
+	return fmt.Errorf("%s is in artifact format %d, but this pg-dac reads only format %d: rebuild it with this pg-dac (%s)",
+		path, man.FormatVersion, FormatVersion, rebuild)
+}
+
 // Trust applies the signer policy every artifact reader shares: a required key
 // must match; with a trusted-keys list the artifact must be signed by one of
 // them; without either, a signed artifact is accepted and its signer reported,
@@ -271,8 +289,8 @@ func Trust(path, fingerprint string, signed bool, requireKey string, trustedKeys
 	}
 }
 
-// signingPayload is the canonical byte string a format-3 signature covers: the
-// manifest serialized as JSON with the signature field removed. Every field
+// signingPayload is the canonical byte string a signature covers: the manifest
+// serialized as JSON with the signature field removed. Every field
 // (name, version, target, created-at, deploy info, part digests, Merkle root)
 // is therefore authenticated, not just the content hashes.
 func signingPayload(man *Manifest) ([]byte, error) {
@@ -294,13 +312,9 @@ func verifySignature(man *Manifest) bool {
 	if err != nil {
 		return false
 	}
-	var payload []byte
-	if man.FormatVersion >= 3 {
-		if payload, err = signingPayload(man); err != nil {
-			return false
-		}
-	} else {
-		payload = []byte(man.MerkleRoot) // formats 1–2 signed only the Merkle root
+	payload, err := signingPayload(man)
+	if err != nil {
+		return false
 	}
 	return ed25519.Verify(ed25519.PublicKey(pub), payload, raw)
 }

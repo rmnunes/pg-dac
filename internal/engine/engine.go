@@ -84,8 +84,9 @@ type Options struct {
 	// ExcludeObjectTypes leaves whole kinds of object out of the comparison
 	// (SSDT's ExcludeObjectTypes): table, view, matview, sequence, function,
 	// enum, domain, compositeType, collation, schema, extension, index,
-	// constraint, trigger, policy, privilege, defaultPrivilege, comment. An excluded kind is
-	// neither created, altered nor dropped; everything else proceeds.
+	// constraint, trigger, policy, privilege, defaultPrivilege, comment. An
+	// excluded kind is neither created, altered nor dropped; everything else
+	// proceeds.
 	ExcludeObjectTypes []string
 
 	// IncludeIDs / ExcludeIDs restrict the comparison to a chosen set of objects,
@@ -123,14 +124,13 @@ type Result struct {
 	Prelude []sqlgen.Statement
 	// Owner is the role Statements switch to (SET ROLE) for what they create
 	// and for what it owns; "" when no statement runs as the owner.
-	Owner        string
-	ownerMissing bool
+	Owner string
 	// CreateRights are the CREATE privileges creating and reassigning
 	// objects for the owner needs (a publish checks them before it starts).
 	CreateRights []CreateRight
 
-	from, to *model.Database // retained for per-object before/after definition rendering
-	online   bool
+	ownerMissing bool            // the target lacks Owner (see MissingRoles)
+	from, to     *model.Database // retained for per-object before/after definition rendering
 }
 
 // Empty reports whether there is nothing to do.
@@ -172,10 +172,10 @@ func Compare(from, to *model.Database, opts Options) (*Result, error) {
 		return nil, err
 	}
 	stmts, actsAsOwner, rights := withRoles(groups, from, opts)
-	res := &Result{ChangeSet: cs, Plan: p, Groups: groups, Statements: stmts, CreateRights: rights, from: from, to: to, online: opts.Online}
+	res := &Result{ChangeSet: cs, Plan: p, Groups: groups, Statements: stmts, CreateRights: rights, from: from, to: to}
 	if actsAsOwner {
 		res.Owner = opts.Owner
-		res.ownerMissing = ownerMissing(from, opts.Owner)
+		res.ownerMissing = lacksRole(from)(opts.Owner)
 	}
 	if platformWarning != "" {
 		res.Warnings = append(res.Warnings, platformWarning)

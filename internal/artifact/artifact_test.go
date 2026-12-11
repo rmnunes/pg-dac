@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rmnunes/pg-dac/internal/model"
@@ -89,6 +91,29 @@ func TestTamperDetected(t *testing.T) {
 	}
 	if o.SignatureOK {
 		t.Error("tampered part must fail signature verification")
+	}
+}
+
+// An artifact in any format but the current one is refused with a pointer to
+// rebuilding it.
+func TestOpenRejectsOtherFormats(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.pgdac")
+	if _, err := Build(path, sampleModel(), BuildOptions{Name: "app", Version: "1", Generator: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	parts := readZip(t, path)
+	var man Manifest
+	if err := json.Unmarshal(parts[PartManifest], &man); err != nil {
+		t.Fatal(err)
+	}
+	man.FormatVersion = FormatVersion - 1
+	parts[PartManifest], _ = json.MarshalIndent(man, "", "  ")
+	old := filepath.Join(t.TempDir(), "old.pgdac")
+	writeZip(t, old, parts)
+
+	_, err := Open(old)
+	if err == nil || !strings.Contains(err.Error(), "pg-dac build") {
+		t.Fatalf("expected a rebuild error, got %v", err)
 	}
 }
 

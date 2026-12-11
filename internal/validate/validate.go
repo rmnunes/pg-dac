@@ -62,22 +62,7 @@ func Plan(ctx context.Context, from, to *model.Database, opts engine.Options) (*
 		}
 	}
 
-	// Baseline: the empty scratch database (has public, plpgsql, etc.). We build
-	// the source schema on top of it so we never try to recreate what is already
-	// there.
-	baseline, err := introspect.Introspect(ctx, conn, introspect.Options{})
-	if err != nil {
-		return nil, fmt.Errorf("introspect scratch baseline: %w", err)
-	}
-
-	// Materialize the source schema (non-online, drops on, so the scratch db ends
-	// up exactly matching "from").
-	matOpts := engine.Options{Online: false, AllowHazards: true, DropObjectsNotInSource: true, AllowIncompatiblePlatform: true}
-	mat, err := engine.Compare(baseline, from, matOpts)
-	if err != nil {
-		return nil, fmt.Errorf("plan source materialization: %w", err)
-	}
-	if err := execute.ApplyStatements(ctx, conn, mat.Statements); err != nil {
+	if err := materialize(ctx, conn, from); err != nil {
 		return nil, fmt.Errorf("materialize source schema in scratch db: %w", err)
 	}
 	// What the target has under the owner is under the owner here too, so the
@@ -114,6 +99,22 @@ func Plan(ctx context.Context, from, to *model.Database, opts engine.Options) (*
 	return &Result{Converged: residual.Empty(), Residual: residual}, nil
 }
 
+// materialize makes the scratch database hold exactly db: it plans the
+// migration from what the fresh database already has (public, plpgsql, ...)
+// to db, offline and with every drop and hazard allowed, and applies it.
+func materialize(ctx context.Context, conn *pgx.Conn, db *model.Database) error {
+	baseline, err := introspect.Introspect(ctx, conn, introspect.Options{})
+	if err != nil {
+		return fmt.Errorf("introspect: %w", err)
+	}
+	opts := engine.Options{Online: false, AllowHazards: true, DropObjectsNotInSource: true, AllowIncompatiblePlatform: true}
+	mat, err := engine.Compare(baseline, db, opts)
+	if err != nil {
+		return fmt.Errorf("plan: %w", err)
+	}
+	return execute.ApplyStatements(ctx, conn, mat.Statements)
+}
+
 // Replay rebuilds in a scratch database the state a target reached when the
 // statements stmts ran on it, starting from base, as the session user
 // deployer: what a deployment that stopped part-way left behind, as pg-dac
@@ -140,7 +141,7 @@ func Replay(ctx context.Context, base *model.Database, stmts []string, maybe str
 
 	for _, r := range append([]string{deployer}, roles...) {
 		if r == "" || strings.HasPrefix(r, "pg_") {
-			continue
+			continue // pg_ roles are predefined, and the prefix is reserved
 		}
 		var exists bool
 		if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, r).Scan(&exists); err != nil {
@@ -154,16 +155,7 @@ func Replay(ctx context.Context, base *model.Database, stmts []string, maybe str
 		}
 	}
 
-	empty, err := introspect.Introspect(ctx, conn, introspect.Options{})
-	if err != nil {
-		return nil, nil, fmt.Errorf("introspect scratch db: %w", err)
-	}
-	matOpts := engine.Options{Online: false, AllowHazards: true, DropObjectsNotInSource: true, AllowIncompatiblePlatform: true}
-	mat, err := engine.Compare(empty, base, matOpts)
-	if err != nil {
-		return nil, nil, fmt.Errorf("plan the starting state: %w", err)
-	}
-	if err := execute.ApplyStatements(ctx, conn, mat.Statements); err != nil {
+	if err := materialize(ctx, conn, base); err != nil {
 		return nil, nil, fmt.Errorf("rebuild the starting state in scratch db: %w", err)
 	}
 
@@ -183,6 +175,8 @@ func Replay(ctx context.Context, base *model.Database, stmts []string, maybe str
 		return nil, nil, fmt.Errorf("introspect scratch result: %w", err)
 	}
 	if maybe != "" {
+		// A statement that fails on the replayed state cannot have committed
+		// on the target after it, so with stays nil.
 		if _, err := conn.Exec(ctx, maybe); err == nil {
 			if with, err = introspect.Introspect(ctx, conn, introspect.Options{}); err != nil {
 				return nil, nil, fmt.Errorf("introspect scratch result: %w", err)

@@ -50,8 +50,9 @@ func Build(cs *diff.ChangeSet) *Plan {
 	return p
 }
 
-// opPriority returns the coarse ordering band for an operation. Drops occupy
-// 10..89 (lower = dropped earlier, i.e. dependents first); creates/alters occupy
+// opPriority returns the coarse ordering band for an operation. Ownership
+// changes and partition detaches come first (1..9); drops occupy 10..89
+// (lower = dropped earlier, i.e. dependents first); creates/alters occupy
 // 100..199 (lower = created earlier, i.e. dependencies first).
 func opPriority(op diff.Op) int {
 	switch op.Type {
@@ -63,6 +64,10 @@ func opPriority(op diff.Op) int {
 			return 1
 		}
 		return 2
+	case diff.OpDetachPartition:
+		// Before anything changes the table or the partitioned table it leaves
+		// (whose drop would take the partition with it).
+		return 5
 	// --- drops: dependents first ---
 	case diff.OpDropView:
 		return 10
@@ -82,6 +87,8 @@ func opPriority(op diff.Op) int {
 		return 30
 	case diff.OpDropTable:
 		return 40
+	case diff.OpDropSequence:
+		return 50
 	case diff.OpDropFunction:
 		return 55
 	case diff.OpDropCollation:
@@ -89,8 +96,6 @@ func opPriority(op diff.Op) int {
 	case diff.OpDropDomain, diff.OpDropCompositeType:
 		// Before enums (a domain/composite may be built on one), after functions.
 		return 59
-	case diff.OpDropSequence:
-		return 50
 	case diff.OpDropEnum:
 		return 60
 	case diff.OpDropSchema:
@@ -153,6 +158,11 @@ func opPriority(op diff.Op) int {
 			return 160
 		}
 		return 150
+	case diff.OpAttachPartition:
+		// Once the table and its new parent have their final columns and
+		// CHECK constraints (see partitionEdges), before indexes: the parent's
+		// are then created on, or matched with, the partition.
+		return 152
 	case diff.OpCreateIndex, diff.OpReplaceIndex:
 		return 155
 	case diff.OpValidateConstraint:

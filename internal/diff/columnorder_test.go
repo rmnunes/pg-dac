@@ -71,8 +71,8 @@ func TestColumnOrderPolicy(t *testing.T) {
 
 // A rebuilt table's own sub-objects are created afresh, and foreign keys on
 // other tables that reference it are dropped before and re-added after (they
-// would otherwise block DROP TABLE). Partitioned tables and partitions cannot
-// be rebuilt and surface as unsupported.
+// would otherwise block DROP TABLE). A partitioned table cannot be rebuilt
+// and surfaces as unsupported.
 func TestColumnOrderRebuildSubObjects(t *testing.T) {
 	fk := &model.Constraint{Name: "c_t_fk", Type: model.ConstraintForeignKey, Definition: `FOREIGN KEY (t_id) REFERENCES app.t(a)`,
 		Columns: []string{"t_id"}, RefSchema: "app", RefTable: "t", RefColumns: []string{"a"}, Validated: true}

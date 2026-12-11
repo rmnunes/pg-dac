@@ -11,7 +11,6 @@ import { X } from "lucide-react";
 export function Dialog({
   title,
   onClose,
-  onEscape,
   children,
   className,
   width,
@@ -21,8 +20,6 @@ export function Dialog({
 }: {
   title: string;
   onClose: () => void;
-  /** What Escape does; defaults to onClose. */
-  onEscape?: () => void;
   children: ReactNode;
   className?: string;
   width?: number | string;
@@ -36,7 +33,7 @@ export function Dialog({
   const unmounting = useRef(false);
   const titleId = useId();
   const escape = () => {
-    if (dismissable) (onEscape ?? onClose)();
+    if (dismissable) onClose();
   };
 
   useEffect(() => {

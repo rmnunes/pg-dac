@@ -109,62 +109,49 @@ func RecordFor(ctx context.Context, conn *pgx.Conn, db *model.Database, source, 
 	return b, nil
 }
 
-// columns reports which of the columns added after the first release the
-// baseline table has (reading never alters it: a drift check may run on a
-// read-only session).
-func columns(ctx context.Context, conn journal.Querier) (level, deployment bool, err error) {
+// selectList returns the select list that reads a baseline row's level and
+// deployment, false when the target has no baseline table. Baseline tables
+// created before model levels and the deployment journal existed lack those
+// columns; reading never adds them (a drift check may run on a read-only
+// session), so a missing one reads as NULL.
+func selectList(ctx context.Context, conn journal.Querier) (string, bool, error) {
+	var present bool
+	if err := conn.QueryRow(ctx, `SELECT to_regclass('pgdac.baseline') IS NOT NULL`).Scan(&present); err != nil {
+		return "", false, fmt.Errorf("check baseline table: %w", err)
+	}
+	if !present {
+		return "", false, nil
+	}
 	rows, err := conn.Query(ctx, `SELECT attname FROM pg_attribute
 		WHERE attrelid = 'pgdac.baseline'::regclass AND attname IN ('model_level', 'deployment_id') AND NOT attisdropped`)
 	if err != nil {
-		return false, false, fmt.Errorf("read baseline table: %w", err)
+		return "", false, fmt.Errorf("read baseline table: %w", err)
 	}
 	defer rows.Close()
+	levelCol, depCol := "NULL::integer", "NULL::bigint"
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
-			return false, false, err
+			return "", false, err
 		}
-		level = level || name == "model_level"
-		deployment = deployment || name == "deployment_id"
+		switch name {
+		case "model_level":
+			levelCol = "model_level"
+		case "deployment_id":
+			depCol = "deployment_id"
+		}
 	}
-	return level, deployment, rows.Err()
+	if err := rows.Err(); err != nil {
+		return "", false, err
+	}
+	return "id, recorded_at, source, generator, model_sha256, " + levelCol + ", " + depCol, true, nil
 }
 
-// Latest returns the most recent baseline, or nil when the target has none.
-func Latest(ctx context.Context, conn journal.Querier) (*Baseline, error) {
-	var present bool
-	if err := conn.QueryRow(ctx, `SELECT to_regclass('pgdac.baseline') IS NOT NULL`).Scan(&present); err != nil {
-		return nil, fmt.Errorf("check baseline table: %w", err)
-	}
-	if !present {
-		return nil, nil
-	}
-	hasLevel, hasDeployment, err := columns(ctx, conn)
-	if err != nil {
-		return nil, err
-	}
-	levelCol, depCol := "NULL::integer", "NULL::bigint"
-	if hasLevel {
-		levelCol = "model_level"
-	}
-	if hasDeployment {
-		depCol = "deployment_id"
-	}
-	b := &Baseline{}
-	var blob []byte
-	var level *int32
-	var dep *int64
-	err = conn.QueryRow(ctx,
-		`SELECT id, recorded_at, source, generator, model_sha256, model, `+levelCol+`, `+depCol+`
-		 FROM pgdac.baseline ORDER BY id DESC LIMIT 1`).
-		Scan(&b.ID, &b.RecordedAt, &b.Source, &b.Generator, &b.SHA256, &blob, &level, &dep)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read baseline: %w", err)
-	}
-	// Baselines recorded before 0.9.9 carry no level: their generator tells.
+// fill completes a baseline read with selectList. Baselines recorded before
+// model levels existed carry no level: the generator dates them. Older
+// baselines can hold a full connection string as their source: only the
+// server it names is handed back.
+func (b *Baseline) fill(level *int32, dep *int64) {
 	if level != nil {
 		b.Level = int(*level)
 	} else {
@@ -173,8 +160,28 @@ func Latest(ctx context.Context, conn journal.Querier) (*Baseline, error) {
 	if dep != nil {
 		b.DeploymentID = *dep
 	}
-	// Baselines recorded before 0.9.4 could hold a full connection string.
 	b.Source = dbconn.Redact(b.Source)
+}
+
+// Latest returns the most recent baseline, or nil when the target has none.
+func Latest(ctx context.Context, conn journal.Querier) (*Baseline, error) {
+	cols, present, err := selectList(ctx, conn)
+	if err != nil || !present {
+		return nil, err
+	}
+	b := &Baseline{}
+	var blob []byte
+	var level *int32
+	var dep *int64
+	err = conn.QueryRow(ctx, `SELECT `+cols+`, model FROM pgdac.baseline ORDER BY id DESC LIMIT 1`).
+		Scan(&b.ID, &b.RecordedAt, &b.Source, &b.Generator, &b.SHA256, &level, &dep, &blob)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read baseline: %w", err)
+	}
+	b.fill(level, dep)
 	zr, err := gzip.NewReader(bytes.NewReader(blob))
 	if err != nil {
 		return nil, fmt.Errorf("decode baseline: %w", err)
@@ -388,26 +395,11 @@ func replay(ctx context.Context, rep *Report, b *Baseline, current *model.Databa
 // List returns the most recent baselines without their models, newest first;
 // nil when the target has none.
 func List(ctx context.Context, conn journal.Querier, limit int) ([]*Baseline, error) {
-	var present bool
-	if err := conn.QueryRow(ctx, `SELECT to_regclass('pgdac.baseline') IS NOT NULL`).Scan(&present); err != nil {
-		return nil, fmt.Errorf("check baseline table: %w", err)
-	}
-	if !present {
-		return nil, nil
-	}
-	hasLevel, hasDeployment, err := columns(ctx, conn)
-	if err != nil {
+	cols, present, err := selectList(ctx, conn)
+	if err != nil || !present {
 		return nil, err
 	}
-	levelCol, depCol := "NULL::integer", "NULL::bigint"
-	if hasLevel {
-		levelCol = "model_level"
-	}
-	if hasDeployment {
-		depCol = "deployment_id"
-	}
-	rows, err := conn.Query(ctx, `SELECT id, recorded_at, source, generator, model_sha256, `+levelCol+`, `+depCol+`
-		FROM pgdac.baseline ORDER BY id DESC LIMIT $1`, limit)
+	rows, err := conn.Query(ctx, `SELECT `+cols+` FROM pgdac.baseline ORDER BY id DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read baselines: %w", err)
 	}
@@ -420,15 +412,7 @@ func List(ctx context.Context, conn journal.Querier, limit int) ([]*Baseline, er
 		if err := rows.Scan(&b.ID, &b.RecordedAt, &b.Source, &b.Generator, &b.SHA256, &level, &dep); err != nil {
 			return nil, err
 		}
-		if level != nil {
-			b.Level = int(*level)
-		} else {
-			b.Level = model.LevelOfGenerator(b.Generator)
-		}
-		if dep != nil {
-			b.DeploymentID = *dep
-		}
-		b.Source = dbconn.Redact(b.Source)
+		b.fill(level, dep)
 		out = append(out, b)
 	}
 	return out, rows.Err()

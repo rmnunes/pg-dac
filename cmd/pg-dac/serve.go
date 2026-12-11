@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -130,7 +132,7 @@ type daemon struct {
 	ctx     context.Context
 	token   string
 	version string
-	log     interface{ Write([]byte) (int, error) }
+	log     io.Writer
 
 	// ops tracks in-flight cancelable operations by client-supplied opId so a
 	// /cancel request can abort a running compare (which propagates through the
@@ -160,9 +162,12 @@ func (r compareReq) key() compareKey {
 type lastCompare struct {
 	key      compareKey
 	from, to []byte // canonical models, marshalled: each re-plan works on a fresh copy
-	prelude  []sqlgen.Statement
-	dplan    *deploy.Plan
-	warnings []sideWarning // target/source/rename warnings from that read
+	// fromModel keeps what the target's partitions hold through their parents
+	// (model.Inherited), which the marshalled copy leaves out; read-only.
+	fromModel *model.Database
+	prelude   []sqlgen.Statement
+	dplan     *deploy.Plan
+	warnings  []sideWarning // target/source/rename warnings from that read
 }
 
 // track derives a cancelable child of the daemon context for one request and,
@@ -209,7 +214,7 @@ func (d *daemon) cancelOp(w http.ResponseWriter, r *http.Request) {
 // handle wraps a handler with the bearer-token check and the method check.
 func (d *daemon) handle(method string, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if d.token != "" && r.Header.Get("Authorization") != "Bearer "+d.token {
+		if d.token != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+d.token)) != 1 {
 			fail(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -348,14 +353,14 @@ func (r compareReq) execOptions() execute.Options {
 
 func (r compareReq) recordBaseline() bool { return r.RecordBaseline == nil || *r.RecordBaseline }
 
-// deployPlan reads the desired-state source's deployment plan, tolerating
-// sources that have none.
-func deployPlan(spec string) *deploy.Plan {
+// deployPlan reads the desired-state source's deployment plan (empty for a
+// source that has none, such as a database).
+func deployPlan(spec string) (*deploy.Plan, error) {
 	p, err := deploy.ForSource(spec)
-	if err != nil || p == nil {
-		return &deploy.Plan{}
+	if err != nil {
+		return nil, fmt.Errorf("to: %w", err)
 	}
-	return p
+	return p, nil
 }
 
 // sse prepares a Server-Sent Events response and returns the function that
@@ -394,7 +399,10 @@ func (d *daemon) compare(ctx context.Context, req compareReq, phase func(step, m
 	if err != nil {
 		return nil, err
 	}
-	dplan := deployPlan(req.To)
+	dplan, err := deployPlan(req.To)
+	if err != nil {
+		return nil, err
+	}
 	phase("read-from", "Reading Target…", map[string]any{"source": dbconn.Redact(req.From)})
 	from, fw, err := source.Resolve(ctx, req.From, srcOpts)
 	if err != nil {
@@ -466,7 +474,7 @@ func (d *daemon) remember(req compareReq, c *compared) {
 		var tb []byte
 		if tb, err = c.to.Marshal(); err == nil {
 			d.lastMu.Lock()
-			d.last = &lastCompare{key: req.key(), from: fb, to: tb, prelude: c.prelude, dplan: c.dplan, warnings: c.warnings}
+			d.last = &lastCompare{key: req.key(), from: fb, to: tb, fromModel: c.from, prelude: c.prelude, dplan: c.dplan, warnings: c.warnings}
 			d.lastMu.Unlock()
 			return
 		}
@@ -500,6 +508,7 @@ func (d *daemon) replan(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "stored comparison is unreadable; run Compare again")
 		return
 	}
+	from.TakeInherited(last.fromModel)
 	res, err := engine.Compare(from, to, req.engineOptions(last.dplan))
 	if err != nil {
 		badRequest(w, err)
@@ -571,6 +580,13 @@ func (d *daemon) publish(w http.ResponseWriter, r *http.Request) {
 		send("error", map[string]any{"message": err.Error()})
 		return
 	}
+	dplan, err := deployPlan(req.To)
+	if err != nil {
+		send("error", map[string]any{"message": err.Error()})
+		return
+	}
+	// The publish runs on the daemon's context, not the request's: it goes on
+	// to the end even when the client stops listening.
 	conn, err := dbconn.Connect(d.ctx, req.From)
 	if err != nil {
 		send("error", map[string]any{"message": err.Error()})
@@ -578,7 +594,6 @@ func (d *daemon) publish(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(d.ctx)
 
-	dplan := deployPlan(req.To)
 	preq := publish.Request{
 		Source:            req.To,
 		SourceOptions:     srcOpts,
@@ -639,6 +654,59 @@ func (d *daemon) publish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	send("done", map[string]any{"applied": res.Applied, "deployScripts": res.DeployScripts(), "baselineRecorded": res.Baseline != nil})
+}
+
+// publishProject streams an update of a declarative project (the target) from
+// the desired state: SSDT's "Update project from database". "start" carries
+// the number of file changes, one "progress" per file, then "done".
+func (d *daemon) publishProject(req compareReq, send func(string, any)) {
+	dir := strings.TrimPrefix(req.From, "file://")
+	man, err := project.Load(dir)
+	if err != nil {
+		send("error", map[string]any{"message": "target project: " + err.Error()})
+		return
+	}
+	srcOpts, err := req.sourceOptions()
+	if err != nil {
+		send("error", map[string]any{"message": err.Error()})
+		return
+	}
+	dplan, err := deployPlan(req.To)
+	if err != nil {
+		send("error", map[string]any{"message": err.Error()})
+		return
+	}
+	deploy.WithProjectDefaults(dplan, man)
+	pr, err := publish.Project(d.ctx, publish.ProjectRequest{
+		Dir: dir, Manifest: man, Source: req.To, SourceOptions: srcOpts, Engine: req.engineOptions(dplan),
+	})
+	if err != nil {
+		send("error", map[string]any{"message": err.Error()})
+		return
+	}
+	plan := pr.Plan
+	var refused []string
+	for _, r := range plan.Refused {
+		refused = append(refused, r.Object+": "+r.Reason)
+	}
+	send("start", map[string]any{"statementCount": len(plan.Changes), "dataLoss": false, "deployScripts": 0, "files": true,
+		"warnings": mergeWarnings(tagWarnings("target", pr.FromWarnings), tagWarnings("source", pr.ToWarnings), tagWarnings("plan", pr.Migration.Warnings), tagWarnings("plan", refused))})
+	if len(plan.Refused) > 0 && !req.AllowHazards {
+		send("error", map[string]any{"message": fmt.Sprintf("refusing to update the project: %d object(s) are defined imperatively and cannot be rewritten in place (see warnings); set allowHazards to update the others", len(plan.Refused))})
+		return
+	}
+	if plan.Empty() {
+		send("done", map[string]any{"applied": 0, "files": true})
+		return
+	}
+	for i, c := range plan.Changes {
+		send("progress", map[string]any{"index": i + 1, "total": len(plan.Changes), "sql": "-- " + c.Action + " " + c.Path})
+	}
+	if err := plan.Apply(); err != nil {
+		send("error", map[string]any{"applied": 0, "total": len(plan.Changes), "message": err.Error()})
+		return
+	}
+	send("done", map[string]any{"applied": len(plan.Changes), "files": true, "rolesAdded": plan.RolesAdded})
 }
 
 // drift reports how a database differs from the baseline its last publish
@@ -713,53 +781,4 @@ func toSet(ss []string) map[string]bool {
 		m[s] = true
 	}
 	return m
-}
-
-// publishProject streams an update of a declarative project (the target) from
-// the desired state: SSDT's "Update project from database". "start" carries
-// the number of file changes, one "progress" per file, then "done".
-func (d *daemon) publishProject(req compareReq, send func(string, any)) {
-	dir := strings.TrimPrefix(req.From, "file://")
-	man, err := project.Load(dir)
-	if err != nil {
-		send("error", map[string]any{"message": "target project: " + err.Error()})
-		return
-	}
-	srcOpts, err := req.sourceOptions()
-	if err != nil {
-		send("error", map[string]any{"message": err.Error()})
-		return
-	}
-	dplan := deployPlan(req.To)
-	deploy.WithProjectDefaults(dplan, man)
-	pr, err := publish.Project(d.ctx, publish.ProjectRequest{
-		Dir: dir, Manifest: man, Source: req.To, SourceOptions: srcOpts, Engine: req.engineOptions(dplan),
-	})
-	if err != nil {
-		send("error", map[string]any{"message": err.Error()})
-		return
-	}
-	plan := pr.Plan
-	var refused []string
-	for _, r := range plan.Refused {
-		refused = append(refused, r.Object+": "+r.Reason)
-	}
-	send("start", map[string]any{"statementCount": len(plan.Changes), "dataLoss": false, "deployScripts": 0, "files": true,
-		"warnings": mergeWarnings(tagWarnings("target", pr.FromWarnings), tagWarnings("source", pr.ToWarnings), tagWarnings("plan", pr.Migration.Warnings), tagWarnings("plan", refused))})
-	if len(plan.Refused) > 0 && !req.AllowHazards {
-		send("error", map[string]any{"message": fmt.Sprintf("refusing to update the project: %d object(s) are defined imperatively and cannot be rewritten in place (see warnings); set allowHazards to update the others", len(plan.Refused))})
-		return
-	}
-	if plan.Empty() {
-		send("done", map[string]any{"applied": 0, "files": true})
-		return
-	}
-	for i, c := range plan.Changes {
-		send("progress", map[string]any{"index": i + 1, "total": len(plan.Changes), "sql": "-- " + c.Action + " " + c.Path})
-	}
-	if err := plan.Apply(); err != nil {
-		send("error", map[string]any{"applied": 0, "total": len(plan.Changes), "message": err.Error()})
-		return
-	}
-	send("done", map[string]any{"applied": len(plan.Changes), "files": true, "rolesAdded": plan.RolesAdded})
 }

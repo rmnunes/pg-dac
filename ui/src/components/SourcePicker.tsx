@@ -8,7 +8,6 @@ import type { ProfileKind } from "../ipc/types";
 
 function KindIcon({ kind, size = 15 }: { kind: ProfileKind | undefined; size?: number }) {
   const cls = "kind-icon" + (kind ? " kind-" + kind : "");
-  if (kind === "db") return <Database className={cls} size={size} aria-hidden="true" />;
   if (kind === "project") return <FolderOpen className={cls} size={size} aria-hidden="true" />;
   if (kind === "artifact") return <Package className={cls} size={size} aria-hidden="true" />;
   return <Database className={cls} size={size} aria-hidden="true" />;

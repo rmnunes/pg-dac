@@ -10,8 +10,8 @@
 //	sql/schema.sql   canonical CREATE script, for human review (informational)
 //
 // Integrity: every part except manifest.json is SHA-256 hashed; the hashes form
-// a Merkle root recorded in the manifest. A signature (Ed25519) over that root
-// makes the artifact tamper-resistant for anyone who knows the signer's public
+// a Merkle root recorded in the manifest. An Ed25519 signature over the whole
+// manifest (and so over that root) makes the artifact tamper-resistant for anyone who knows the signer's public
 // key — an improvement over DACPAC's checksum-only (tamper-evident) seal.
 //
 // SECURITY NOTE: a .pgdac is compressed, not encrypted. Do not place secrets in
@@ -34,7 +34,7 @@ const (
 
 // Manifest is the metadata and integrity block stored as manifest.json.
 type Manifest struct {
-	// FormatVersion identifies the .pgdac layout for forward compatibility.
+	// FormatVersion identifies the layout; readers accept only the current one.
 	FormatVersion int `json:"formatVersion"`
 	// Name and Version identify the data-tier application this artifact captures.
 	Name    string `json:"name"`
@@ -61,8 +61,8 @@ type Manifest struct {
 	Parts []Part `json:"parts"`
 	// MerkleRoot is the hex Merkle root over the part digests.
 	MerkleRoot string `json:"merkleRoot"`
-	// Signature is present when the artifact was signed. Since format 3 it
-	// covers the whole manifest (every field above), not just the Merkle root.
+	// Signature is present when the artifact was signed; it covers every field
+	// above.
 	Signature *Signature `json:"signature,omitempty"`
 }
 
@@ -106,9 +106,9 @@ type Part struct {
 	SHA256 string `json:"sha256"`
 }
 
-// Signature is an Ed25519 signature. Format 3+: over the canonical JSON of the
-// manifest with this field removed, so name, version, target, deploy info and
-// the part digests are all covered. Formats 1–2 signed only the Merkle root.
+// Signature is an Ed25519 signature over the canonical JSON of the manifest
+// with this field removed, so name, version, target, deploy info and the part
+// digests are all covered.
 type Signature struct {
 	Algo string `json:"algo"` // "ed25519"
 	// PublicKey is the base64-encoded signer public key, included so the artifact
@@ -119,14 +119,5 @@ type Signature struct {
 	Sig string `json:"sig"`
 }
 
-// FormatVersion is the current .pgdac layout version.
-//
-//	1: initial layout.
-//	2: canonical definitions are fully schema-qualified (introspection pins an
-//	   empty search_path) and serial-backed sequences are modeled explicitly. A
-//	   v1 artifact still opens, but comparing it against a v2 model can report
-//	   qualification-only differences — rebuild it.
-//	3: the signature covers the whole manifest (not only the Merkle root), and
-//	   the artifact may carry the project's pgdac.yaml and pre/post-deploy
-//	   scripts (manifest.deploy). Older artifacts verify with their own scheme.
+// FormatVersion is the .pgdac / .pgbac layout this pg-dac writes and reads.
 const FormatVersion = 4

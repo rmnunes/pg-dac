@@ -94,9 +94,9 @@ func lex(s string, max int) []token {
 			i = blockCommentEnd(s, i)
 		case c == '"':
 			end := quotedIdentEnd(s, i)
-			body := s[i+1 : end-1]
-			if end-1 < i+1 {
-				body = ""
+			body := ""
+			if end-1 > i+1 { // an unterminated quote at the very end has no body
+				body = s[i+1 : end-1]
 			}
 			out = append(out, token{text: strings.ReplaceAll(body, `""`, `"`), quoted: true})
 			i = end
@@ -118,7 +118,7 @@ func lex(s string, max int) []token {
 			i++
 		case isIdentChar(c):
 			j := i
-			for j < n && (isIdentChar(s[j]) || s[j] == '.') && s[j] != '.' {
+			for j < n && isIdentChar(s[j]) {
 				j++
 			}
 			out = append(out, token{text: s[i:j]})
@@ -238,7 +238,7 @@ func parseAlter(h *Head, toks []token, i int) {
 			is(toks, i, "ENABLE", "ALWAYS", "TRIGGER"), is(toks, i, "ENABLE", "REPLICA", "TRIGGER"),
 			is(toks, i, "SET", "("), is(toks, i, "RESET", "("):
 			h.Declarative = true
-		case is(toks, i, "ALTER", "COLUMN") || is(toks, i, "ALTER"):
+		case is(toks, i, "ALTER"):
 			j := i + 1
 			if is(toks, j, "COLUMN") {
 				j++

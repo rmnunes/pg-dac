@@ -27,12 +27,12 @@ import (
 // still exist). A recreated view gets its triggers back and a recreated
 // materialized view its indexes. A default, CHECK constraint, index or policy
 // that calls a function dropped here is removed before the drop and put back
-// after the function is created (exprusers.go). The planner then brackets the blocking op
-// with those drops and creates via the usual bands and edges. Dependents that
-// reference an object that disappears for good are dropped only. It runs
-// after the drop/include filters so it only reacts to changes that will really
-// be applied, and its own drops are always paired with a create of the same
-// object, so they are never filtered away.
+// after the function is created (exprusers.go). The planner then brackets the
+// blocking op with those drops and creates via the usual bands and edges.
+// Dependents that reference an object that disappears for good are dropped
+// only. It runs after the drop/include filters so it only reacts to changes
+// that will really be applied, and its own drops are always paired with a
+// create of the same object, so they are never filtered away.
 func expandDependents(cs *diff.ChangeSet, from, to *model.Database) *diff.ChangeSet {
 	if from == nil || to == nil || cs.Empty() {
 		return cs
@@ -110,8 +110,8 @@ func expandDependents(cs *diff.ChangeSet, from, to *model.Database) *diff.Change
 		return cs
 	}
 	// Sub-object drops on a relation this pass drops would fail: PostgreSQL
-	// drops them with the relation. (A relation the differ drops already had
-	// its redundant sub-object drops avoided there.)
+	// drops them with the relation. (The differ emits none for a relation it
+	// drops itself.)
 	out := &diff.ChangeSet{Ops: make([]diff.Op, 0, len(cs.Ops)+len(x.added))}
 	for _, op := range cs.Ops {
 		switch op.Type {
@@ -417,8 +417,6 @@ func indexDependents(db *model.Database) dependentIndex {
 			for _, c := range mv.ColumnDeps {
 				idx.byColumn[colRefKey(c)] = append(idx.byColumn[colRefKey(c)], d)
 			}
-		}
-		for _, mv := range s.MatViews {
 			for _, ix := range mv.Indexes {
 				idx.addExprUser(exprUser{owner: mv.Ref(), ix: ix}, ix.DependsOn)
 			}

@@ -83,7 +83,7 @@ func TestDrift_RecordAndCheck(t *testing.T) {
 
 // A database published as the desired state must not leave its password in
 // the target: the baseline records only the server it names, and a baseline
-// written before that rule is redacted when it is read back.
+// row that holds a full connection string is redacted when it is read back.
 func TestDrift_BaselineSourceHasNoPassword(t *testing.T) {
 	if testing.Short() {
 		t.Skip("needs embedded postgres")
@@ -114,7 +114,7 @@ func TestDrift_BaselineSourceHasNoPassword(t *testing.T) {
 		t.Fatalf("baseline source stored as %q", stored)
 	}
 
-	// A row from an older version, password and all.
+	// A row with the full connection string, password and all.
 	if _, err := conn.Exec(ctx, `UPDATE pgdac.baseline SET source = 'postgres://app:s3cret@dev.example/app' WHERE id = $1`, b.ID); err != nil {
 		t.Fatal(err)
 	}

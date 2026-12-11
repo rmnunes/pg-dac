@@ -2,6 +2,7 @@ package validate_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -30,11 +31,10 @@ CREATE INDEX orders_user_idx ON app.orders (user_id);
 CREATE VIEW app.active_users AS SELECT id, email FROM app.users WHERE status = 'active';
 `
 
-// TestValidate_ProjectConverges exercises the whole of M2: it builds a model
-// from authored SQL by materializing it in a scratch database (normalization),
-// then validates that the migration from an empty schema to that project applies
-// cleanly and converges. It needs the embedded PostgreSQL, so it is skipped in
-// -short mode.
+// TestValidate_ProjectConverges builds a model from authored SQL by
+// materializing it in a scratch database (normalization), then validates that
+// the migration from an empty schema to that project applies cleanly and
+// converges. It needs the embedded PostgreSQL, so it is skipped in -short mode.
 func TestValidate_ProjectConverges(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping scratch-database test in -short mode")
@@ -58,7 +58,7 @@ func TestValidate_ProjectConverges(t *testing.T) {
 	}
 
 	// Sanity: the project model actually has the objects we authored.
-	if got := schemaNames(to); !contains(got, "app") {
+	if got := schemaNames(to); !slices.Contains(got, "app") {
 		t.Fatalf("expected an 'app' schema in the built model, got %v", got)
 	}
 
@@ -78,13 +78,4 @@ func schemaNames(d *model.Database) []string {
 		out = append(out, s.Name)
 	}
 	return out
-}
-
-func contains(ss []string, want string) bool {
-	for _, s := range ss {
-		if s == want {
-			return true
-		}
-	}
-	return false
 }

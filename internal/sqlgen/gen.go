@@ -148,6 +148,10 @@ func renderOpInner(op diff.Op, opts Options) ([]Statement, error) {
 		return renderSetLogged(op), nil
 	case diff.OpSetRelOptions:
 		return renderRelOptionsChange(op), nil
+	case diff.OpDetachPartition:
+		return renderDetachPartition(op), nil
+	case diff.OpAttachPartition:
+		return renderAttachPartition(op), nil
 	case diff.OpSetColumnStorage, diff.OpSetColumnCompression, diff.OpSetColumnStats:
 		return renderColumnAttr(op), nil
 	case diff.OpAlterColumnGenerated:
@@ -167,7 +171,7 @@ func renderOpInner(op diff.Op, opts Options) ([]Statement, error) {
 			safety.New(safety.AccessExclusiveLock, "takes ACCESS EXCLUSIVE on the table")), nil
 
 	case diff.OpAddColumn:
-		return renderAddColumn(op, opts), nil
+		return renderAddColumn(op), nil
 	case diff.OpDropColumn:
 		return haz("ALTER TABLE "+op.Table.QualifiedName()+" DROP COLUMN "+model.QuoteIdent(op.Column.Name)+";",
 			"drops a column and its data",
@@ -247,18 +251,9 @@ func renderOpInner(op diff.Op, opts Options) ([]Statement, error) {
 
 	case diff.OpCreateFunction:
 		f := op.Function
-		objType := "FUNCTION"
-		if f.Kind == "procedure" {
-			objType = "PROCEDURE"
-		}
-		return one(terminate(f.Definition), commentOn(objType, f.QualifiedSignature(), f.Comment)), nil
+		return one(terminate(f.Definition), commentOn(routineKeyword(f), f.QualifiedSignature(), f.Comment)), nil
 	case diff.OpDropFunction:
-		f := op.Function
-		objType := "FUNCTION"
-		if f.Kind == "procedure" {
-			objType = "PROCEDURE"
-		}
-		return one("DROP "+objType+" "+f.QualifiedSignature()+";", nil), nil
+		return one("DROP "+routineKeyword(op.Function)+" "+op.Function.QualifiedSignature()+";", nil), nil
 
 	case diff.OpCreateTrigger:
 		tr := op.Trigger
@@ -298,6 +293,25 @@ func renderOpInner(op diff.Op, opts Options) ([]Statement, error) {
 // relName is the qualified name of the relation an op's Owner refers to (a
 // table or a view — trigger ops exist for both).
 func relName(op diff.Op) string { return model.QualifiedName(op.Owner.Schema, op.Owner.Name) }
+
+// routineKeyword is FUNCTION or PROCEDURE, as f is; a nil f (an op that does
+// not carry the routine) is taken for a function.
+func routineKeyword(f *model.Function) string {
+	if f != nil && f.Kind == "procedure" {
+		return "PROCEDURE"
+	}
+	return "FUNCTION"
+}
+
+// routineSignature renders the qualified signature of the routine ref names:
+// its Name is "name(identity args)", of which only the name is quoted.
+func routineSignature(ref model.ObjRef) string {
+	name, args := ref.Name, ""
+	if p := strings.IndexByte(name, '('); p >= 0 {
+		name, args = name[:p], name[p:]
+	}
+	return model.QualifiedName(ref.Schema, name) + args
+}
 
 // one returns a transactional statement followed by extra (a COMMENT ON, if
 // any).

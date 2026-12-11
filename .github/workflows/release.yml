@@ -207,16 +207,17 @@ jobs:
         run: cd dist && sha256sum * > SHA256SUMS.txt
       # tauri-action links latest.json to GitHub API asset URLs, which count
       # against the API's limit for unauthenticated callers (60 an hour per IP
-      # address); the script swaps in the release's download links, as earlier
-      # releases had, and fails the run if the manifest is incomplete, so a
-      # broken one never gets as far as publishing (docs/UPDATES.md).
+      # address); the script swaps in the release's download links and fails
+      # the run if the manifest is incomplete, so a broken one never gets as
+      # far as publishing (docs/UPDATES.md).
       - name: Updater manifest with download links
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
           mkdir -p manifest
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50"             --jq "[.[] | select(.tag_name == \"$TAG\" and .draft)][0]" > manifest/release.json
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" \
+            --jq "[.[] | select(.tag_name == \"$TAG\" and .draft)][0]" > manifest/release.json
           ID=$(jq -r '.assets[] | select(.name == "latest.json") | .id' manifest/release.json)
           if [ -z "$ID" ]; then echo "the draft release for $TAG has no latest.json"; exit 1; fi
           gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$ID" > manifest/latest.in.json

@@ -160,3 +160,24 @@ func TestRedact(t *testing.T) {
 		}
 	}
 }
+
+// Redact never returns a password, whatever form the spec carries it in.
+func TestRedactHidesCredentialsInEveryForm(t *testing.T) {
+	const secret = "s3cret-pw"
+	for _, spec := range []string{
+		"postgres://app:" + secret + "@db.example:5432/app",
+		"POSTGRES://app:" + secret + "@db.example/app",
+		"host=db.example dbname=app password=" + secret,
+		"Host=db.example;Database=app;Username=app;Password=" + secret,
+		"Server=db.example;Uid=app;Pwd=" + secret,
+	} {
+		if got := Redact(spec); strings.Contains(got, secret) {
+			t.Errorf("Redact(%q) = %q, which carries the password", spec, got)
+		}
+	}
+	for _, path := range []string{"./project", `C:\work\password-vault\schema`, "app.pgdac"} {
+		if got := Redact(path); got != path {
+			t.Errorf("Redact(%q) = %q, want the path unchanged", path, got)
+		}
+	}
+}

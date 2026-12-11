@@ -2,8 +2,8 @@
 // (a declarative project) — into a canonical schema model. It does this by
 // applying the SQL to a throwaway scratch database and introspecting the result,
 // so authored DDL canonicalizes through the exact same path as a live database.
-// This is what makes a project-vs-database (or, later, artifact-vs-database)
-// comparison free of cosmetic false positives.
+// This is what makes a project-vs-database comparison free of cosmetic false
+// positives.
 package build
 
 import (
@@ -84,8 +84,12 @@ func FromSQL(ctx context.Context, sqlText string, opts Options) (*model.Database
 //
 // The scratch major is opts.TargetMajor, else the model's own major. Owners and
 // the exact server version — informational fields the renderer does not carry
-// — are restored from the input so the result still describes its origin.
-// Results are memoized by input hash, so a daemon re-comparing an unchanged
+// — are restored from the input so the result still describes its origin. So
+// is what partitions hold through their parents (model.Inherited): it is read
+// from the input's own catalog — the names a detach leaves behind are the
+// input's, not the scratch database's — and it is not part of the model's
+// JSON, so neither the scratch round nor the cache carries it. Results are
+// memoized by input hash, so a daemon re-comparing an unchanged
 // database pays the scratch round once.
 func Canonicalize(ctx context.Context, db *model.Database, opts Options) (*model.Database, error) {
 	if opts.TargetMajor == 0 {
@@ -98,6 +102,7 @@ func Canonicalize(ctx context.Context, db *model.Database, opts Options) (*model
 	sum := sha256.Sum256(raw)
 	key := hex.EncodeToString(sum[:]) + "|" + fmt.Sprint(opts.TargetMajor) + "|" + strings.Join(opts.Schemas, ",")
 	if hit := canonCache.get(key); hit != nil {
+		hit.TakeInherited(db)
 		return hit, nil
 	}
 
@@ -116,6 +121,7 @@ func Canonicalize(ctx context.Context, db *model.Database, opts Options) (*model
 		cur = next
 	}
 	canonCache.put(key, cur)
+	cur.TakeInherited(db)
 	return cur, nil
 }
 
@@ -281,10 +287,6 @@ func FromDir(ctx context.Context, dir string, opts Options) (*model.Database, []
 	return FromSQL(ctx, b.String(), opts)
 }
 
-// collectFiles returns the project's schema-body .sql files. When the directory
-// has a pgdac.yaml it uses the manifest's ordered include globs (and applies its
-// schema scope when the caller did not request specific schemas); otherwise it
-// falls back to a recursive, sorted glob of all *.sql.
 // looksLikePsqlScript reports whether the text appears to contain psql
 // client-side meta-commands (a line whose first non-space character is a
 // backslash followed by a letter). Used only to enrich an apply error with a
@@ -299,6 +301,10 @@ func looksLikePsqlScript(sql string) bool {
 	return false
 }
 
+// collectFiles returns the project's schema-body .sql files. When the directory
+// has a pgdac.yaml it uses the manifest's ordered include globs and fills the
+// options the caller left unset (schemas, target major, owner) from it, adding
+// its roles; otherwise it falls back to a recursive, sorted glob of all *.sql.
 func collectFiles(dir string, opts *Options) ([]string, error) {
 	if project.Exists(dir) {
 		m, err := project.Load(dir)

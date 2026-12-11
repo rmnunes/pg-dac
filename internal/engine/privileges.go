@@ -56,13 +56,7 @@ func expandPrivileges(cs *diff.ChangeSet, from, to *model.Database, opts Options
 	// fresh reports whether the object named by key holds no privileges after
 	// the migration's own operations: new, or dropped and created again.
 	fresh := func(key string, exists bool) bool { return created[key] && (!exists || dropped[key]) }
-	var roles map[string]bool
-	if from != nil && len(from.Roles) > 0 {
-		roles = map[string]bool{}
-		for _, r := range from.Roles {
-			roles[r] = true
-		}
-	}
+	missing := lacksRole(from)
 
 	var added []diff.Op
 	// emit computes the privilege ops for one object (or column, when sub is
@@ -85,13 +79,11 @@ func expandPrivileges(cs *diff.ChangeSet, from, to *model.Database, opts Options
 			}
 		}
 		for _, g := range grantsNeeded(current, desired) {
-			g := g
 			added = append(added, diff.Op{Type: diff.OpGrant, Owner: owner, Sub: sub, Function: fn, Grant: &g,
-				MissingRole: roles != nil && g.Grantee != "" && !roles[g.Grantee]})
+				MissingRole: missing(g.Grantee)})
 		}
 		revoke := func(gs []model.Grant) {
 			for _, g := range gs {
-				g := g
 				added = append(added, diff.Op{Type: diff.OpRevoke, Owner: owner, Sub: sub, Function: fn, Grant: &g})
 			}
 		}
@@ -116,6 +108,11 @@ func expandPrivileges(cs *diff.ChangeSet, from, to *model.Database, opts Options
 		for _, s := range from.Schemas {
 			fromSchemas[s.Name] = s
 		}
+	}
+	targetGrants := grantsByKey(from)
+	object := func(ref model.ObjRef, fn *model.Function, grants []model.Grant) {
+		fg, exists := targetGrants[ref.Key()]
+		emit(ref, "", fn, fg, grants, exists, fresh(ref.Key(), exists))
 	}
 	for _, s := range to.Schemas {
 		fs := fromSchemas[s.Name]
@@ -150,91 +147,28 @@ func expandPrivileges(cs *diff.ChangeSet, from, to *model.Database, opts Options
 			}
 		}
 		for _, v := range s.Views {
-			var fg []model.Grant
-			exists := false
-			if fs != nil {
-				for _, fv := range fs.Views {
-					if fv.Name == v.Name {
-						fg, exists = fv.Grants, true
-					}
-				}
-			}
-			emit(v.Ref(), "", nil, fg, v.Grants, exists, fresh(v.Ref().Key(), exists))
+			object(v.Ref(), nil, v.Grants)
 		}
 		for _, m := range s.MatViews {
-			var fg []model.Grant
-			exists := false
-			if fs != nil {
-				for _, fm := range fs.MatViews {
-					if fm.Name == m.Name {
-						fg, exists = fm.Grants, true
-					}
-				}
-			}
-			emit(m.Ref(), "", nil, fg, m.Grants, exists, fresh(m.Ref().Key(), exists))
+			object(m.Ref(), nil, m.Grants)
 		}
 		for _, q := range s.Sequences {
 			if to.IsIdentitySequence(q) {
 				continue // created implicitly; privileges on identity sequences are not modeled separately
 			}
-			var fg []model.Grant
-			exists := false
-			if fs != nil {
-				for _, fq := range fs.Sequences {
-					if fq.Name == q.Name {
-						fg, exists = fq.Grants, true
-					}
-				}
-			}
-			emit(q.Ref(), "", nil, fg, q.Grants, exists, fresh(q.Ref().Key(), exists))
+			object(q.Ref(), nil, q.Grants)
 		}
 		for _, f := range s.Functions {
-			var fg []model.Grant
-			exists := false
-			if fs != nil {
-				for _, ff := range fs.Functions {
-					if ff.Signature() == f.Signature() {
-						fg, exists = ff.Grants, true
-					}
-				}
-			}
-			emit(f.Ref(), "", f, fg, f.Grants, exists, fresh(f.Ref().Key(), exists))
+			object(f.Ref(), f, f.Grants)
 		}
 		for _, e := range s.Enums {
-			var fg []model.Grant
-			exists := false
-			if fs != nil {
-				for _, fe := range fs.Enums {
-					if fe.Name == e.Name {
-						fg, exists = fe.Grants, true
-					}
-				}
-			}
-			emit(e.Ref(), "", nil, fg, e.Grants, exists, fresh(e.Ref().Key(), exists))
+			object(e.Ref(), nil, e.Grants)
 		}
 		for _, d := range s.Domains {
-			var fg []model.Grant
-			exists := false
-			if fs != nil {
-				for _, fd := range fs.Domains {
-					if fd.Name == d.Name {
-						fg, exists = fd.Grants, true
-					}
-				}
-			}
-			emit(d.Ref(), "", nil, fg, d.Grants, exists, fresh(d.Ref().Key(), exists))
+			object(d.Ref(), nil, d.Grants)
 		}
 		for _, c := range s.Composites {
-			var fg []model.Grant
-			exists := false
-			if fs != nil {
-				for _, fc := range fs.Composites {
-					if fc.Name == c.Name {
-						fg, exists = fc.Grants, true
-					}
-				}
-			}
-			emit(c.Ref(), "", nil, fg, c.Grants, exists, fresh(c.Ref().Key(), exists))
+			object(c.Ref(), nil, c.Grants)
 		}
 	}
 	if len(added) == 0 {
@@ -321,6 +255,41 @@ func tableNamed(s *model.Schema, name string) *model.Table {
 		}
 	}
 	return nil
+}
+
+// grantsByKey maps the key of every view, materialized view, sequence,
+// routine and type of db to its grants; an object without grants is present
+// with none. Schemas and tables, whose columns hold grants too, are looked up
+// directly.
+func grantsByKey(db *model.Database) map[string][]model.Grant {
+	out := map[string][]model.Grant{}
+	if db == nil {
+		return out
+	}
+	for _, s := range db.Schemas {
+		for _, v := range s.Views {
+			out[v.Ref().Key()] = v.Grants
+		}
+		for _, m := range s.MatViews {
+			out[m.Ref().Key()] = m.Grants
+		}
+		for _, q := range s.Sequences {
+			out[q.Ref().Key()] = q.Grants
+		}
+		for _, f := range s.Functions {
+			out[f.Ref().Key()] = f.Grants
+		}
+		for _, e := range s.Enums {
+			out[e.Ref().Key()] = e.Grants
+		}
+		for _, d := range s.Domains {
+			out[d.Ref().Key()] = d.Grants
+		}
+		for _, c := range s.Composites {
+			out[c.Ref().Key()] = c.Grants
+		}
+	}
+	return out
 }
 
 // acl is a grantee -> privilege type -> grantable map.

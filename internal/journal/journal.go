@@ -441,7 +441,8 @@ func Lock(ctx context.Context, conn *pgx.Conn) (unlock func(), err error) {
 	}
 	if !ok {
 		busy := &BusyError{}
-		if h, err := holder(ctx, conn); err == nil && h != nil {
+		// Who holds it only details the refusal.
+		if h, err := Holder(ctx, conn); err == nil && h != nil {
 			busy = h
 		}
 		return nil, busy
@@ -456,10 +457,8 @@ func Lock(ctx context.Context, conn *pgx.Conn) (unlock func(), err error) {
 // Holder returns the session holding the publish lock, other than the
 // caller's own; nil when there is none. Read-only.
 func Holder(ctx context.Context, q Querier) (*BusyError, error) {
-	return holder(ctx, q)
-}
-
-func holder(ctx context.Context, q Querier) (*BusyError, error) {
+	// pg_locks shows a two-key advisory lock as classid = key 1, objid = key 2
+	// and objsubid = 2.
 	b := &BusyError{}
 	err := q.QueryRow(ctx, `SELECT l.pid, coalesce(a.usename::text, ''), coalesce(a.application_name, ''), a.backend_start
 		FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid

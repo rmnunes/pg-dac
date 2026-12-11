@@ -26,6 +26,7 @@ func TestParseHead(t *testing.T) {
 		{`CREATE TYPE app.e AS ENUM ('a')`, Head{Verb: "CREATE", Kind: "TYPE", Name: []string{"app", "e"}, Declarative: true}},
 		{`CREATE EXTENSION IF NOT EXISTS citext`, Head{Verb: "CREATE", Kind: "EXTENSION", Name: []string{"citext"}, IfNotExists: true, Declarative: true}},
 		{`CREATE ROLE r NOLOGIN`, Head{Verb: "CREATE", Kind: "ROLE"}},
+		{`CREATE TABLE "`, Head{Verb: "CREATE", Kind: "TABLE", Name: []string{""}, Declarative: true}},
 		{`ALTER TABLE ONLY app.t ADD CONSTRAINT t_pkey PRIMARY KEY (id)`, Head{Verb: "ALTER", Kind: "TABLE", Name: []string{"app", "t"}, Declarative: true}},
 		{`ALTER TABLE app.t ADD COLUMN IF NOT EXISTS c text`, Head{Verb: "ALTER", Kind: "TABLE", Name: []string{"app", "t"}}},
 		{`ALTER TABLE app.t ALTER COLUMN a SET STORAGE EXTERNAL`, Head{Verb: "ALTER", Kind: "TABLE", Name: []string{"app", "t"}, Declarative: true}},

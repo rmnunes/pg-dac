@@ -45,7 +45,7 @@ func expandOwnership(cs *diff.ChangeSet, from, to *model.Database, opts Options)
 	for _, o := range from.OwnedObjects() {
 		current[o.Ref.Key()] = o
 	}
-	missing := ownerMissing(from, opts.Owner)
+	missing := lacksRole(from)(opts.Owner)
 	var added []diff.Op
 	for _, o := range to.OwnedObjects() {
 		if o.Linked || o.Owner != opts.Owner {
@@ -63,17 +63,18 @@ func expandOwnership(cs *diff.ChangeSet, from, to *model.Database, opts Options)
 	return out
 }
 
-// ownerMissing reports whether a live target lacks the owner role.
-func ownerMissing(from *model.Database, owner string) bool {
-	if from == nil || len(from.Roles) == 0 || owner == "" {
-		return false
+// lacksRole returns a check for roles the target does not have. Only a live
+// target lists its roles (model.Database.Roles); against an artifact or a
+// project nothing counts as missing. PUBLIC (the empty grantee) never is.
+func lacksRole(from *model.Database) func(role string) bool {
+	if from == nil || len(from.Roles) == 0 {
+		return func(string) bool { return false }
 	}
+	roles := make(map[string]bool, len(from.Roles))
 	for _, r := range from.Roles {
-		if r == owner {
-			return false
-		}
+		roles[r] = true
 	}
-	return true
+	return func(role string) bool { return role != "" && !roles[role] }
 }
 
 // acting says which role an op's statements run as.
@@ -89,7 +90,7 @@ const (
 // roles between them when there is a project owner: each object is changed
 // as its owner — what the migration creates and what the owner owns as the
 // owner, what another role owns as the deploying role (which must be able to
-// act for that role, as it must today) — so PostgreSQL's ownership checks
+// act for that role, as it must without an owner) — so PostgreSQL's ownership checks
 // pass and new objects are owned by, and get the default privileges of, the
 // owner. Extensions and ALTER … OWNER TO run as the deploying role: one
 // needs its rights, the other membership in the previous owner. It reports
@@ -103,7 +104,7 @@ func withRoles(groups []sqlgen.OpStatements, from *model.Database, opts Options)
 		return flat, false, nil
 	}
 	owners := from.Owners()
-	missing := ownerMissing(from, opts.Owner)
+	missing := lacksRole(from)(opts.Owner)
 	asOwner, used := false, false
 	var rights []CreateRight
 	seen := map[CreateRight]bool{}

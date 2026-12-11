@@ -72,9 +72,10 @@ func New(t HazardType, msg string) Hazard {
 	return Hazard{Type: t, Message: msg, Severity: defaultSeverity(t)}
 }
 
-// defaultSeverity maps a hazard type to its default severity. Only data loss
-// blocks an apply by default (the BlockOnPossibleDataLoss posture); everything
-// else is a warning the user reviews.
+// defaultSeverity maps a hazard type to its default severity. What loses data
+// (the BlockOnPossibleDataLoss posture) or cannot do what the source asks as
+// generated blocks an apply by default; everything else is a warning the user
+// reviews.
 func defaultSeverity(t HazardType) Severity {
 	switch t {
 	case DeletesData, Unsupported, MissingRole, ChangesOwner:
@@ -86,12 +87,9 @@ func defaultSeverity(t HazardType) Severity {
 
 // --- Version-gated capability checks (keyed on PostgreSQL major version) ---
 //
-// A major of 0 means "unknown"; callers should treat unknown as the most
-// conservative path that still works on all supported versions (PG14+).
-
-// MetadataOnlyAddColumn reports whether ADD COLUMN with a non-volatile default
-// is metadata-only (no table rewrite). True since PG11.
-func MetadataOnlyAddColumn(major int) bool { return major == 0 || major >= 11 }
+// Supported servers are PostgreSQL 11 and later. A major of 0 means the
+// target's version is unknown; these checks treat it as PostgreSQL 12 or
+// later.
 
 // ScanFreeSetNotNull reports whether SET NOT NULL can skip the table scan when a
 // validated CHECK (col IS NOT NULL) constraint exists. True since PG12.

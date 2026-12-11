@@ -1,9 +1,8 @@
 // Package source resolves a user-supplied source spec into a schema model. A
 // spec is one of: a PostgreSQL connection string (a live database), a .pgdac
-// artifact path (added in a later milestone), or a declarative project
-// directory (added in a later milestone). Resolving every spec to a model is
-// what lets the CLI verbs treat DB-to-DB, artifact-to-DB, and artifact-to-
-// artifact comparisons uniformly.
+// artifact path, a declarative project directory or a single .sql file.
+// Resolving every spec to a model is what lets the CLI verbs treat DB-to-DB,
+// artifact-to-DB, and artifact-to-artifact comparisons uniformly.
 package source
 
 import (
@@ -73,7 +72,8 @@ func Resolve(ctx context.Context, spec string, opts Options) (*model.Database, [
 	}
 
 	return nil, nil, fmt.Errorf("unrecognized source %q: expected a PostgreSQL connection string "+
-		"(postgres://... or \"host=... dbname=...\"), a project directory, or a .sql file", spec)
+		"(postgres://... or \"host=... dbname=...\"; a .NET-style \"Host=...;Database=...\" string must be "+
+		"written in one of these forms), a project directory, or a .sql file", dbconn.Redact(spec))
 }
 
 func extOf(s string) string {
@@ -91,10 +91,7 @@ func IsConnString(s string) bool { return dbconn.LooksLikeConnString(s) }
 // it is signed but the signature does not verify, or if its signer is not the
 // one required / not in the trust list. Without any trust configuration a
 // signed artifact is accepted and its signer fingerprint reported, and an
-// unsigned one is accepted with a warning. An artifact written by an older
-// format version is accepted with a warning: its canonical form may differ from
-// a freshly introspected model, which shows up as spurious differences until it
-// is rebuilt.
+// unsigned one is accepted with a warning.
 func resolveArtifact(path string, opts Options) (*model.Database, []string, error) {
 	o, err := artifact.Open(path)
 	if err != nil {
@@ -109,11 +106,6 @@ func resolveArtifact(path string, opts Options) (*model.Database, []string, erro
 	warns, err := artifact.Trust(path, o.Fingerprint(), o.Signed, opts.RequireKey, opts.TrustedKeys)
 	if err != nil {
 		return nil, nil, err
-	}
-	if o.Manifest.FormatVersion < artifact.FormatVersion {
-		warns = append(warns, fmt.Sprintf("artifact %s uses format version %d (current %d); its canonical "+
-			"definitions may differ in schema qualification — rebuild it to avoid spurious differences",
-			path, o.Manifest.FormatVersion, artifact.FormatVersion))
 	}
 	return o.Model, warns, nil
 }

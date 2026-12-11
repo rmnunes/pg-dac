@@ -14,10 +14,10 @@ import (
 	"github.com/rmnunes/pg-dac/internal/model"
 )
 
-// TestDrift_OlderBaselineLevel: a baseline recorded by a version that did not
-// read default privileges (before 0.9.7) is compared without them, so the
-// upgrade itself is not reported as drift; a baseline recorded since compares
-// them.
+// TestDrift_OlderBaselineLevel: a baseline recorded at model level 0 (by a
+// pg-dac that did not read default privileges) is compared without them, so
+// upgrading pg-dac is not reported as drift; a baseline at the current level
+// compares them.
 func TestDrift_OlderBaselineLevel(t *testing.T) {
 	if testing.Short() {
 		t.Skip("needs embedded postgres")
@@ -50,7 +50,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA app GRANT SELECT ON TABLES TO lvl_reader;`)
 		t.Fatal("the target must have default privileges for this test")
 	}
 
-	// What 0.9.3 recorded: the model without default privileges, no level.
+	// A level-0 baseline: the model without default privileges, no level.
 	old := cur.AtLevel(0)
 	data, err := old.Marshal()
 	if err != nil {
@@ -92,7 +92,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA app GRANT SELECT ON TABLES TO lvl_reader;`)
 	}
 	exec(`DROP TABLE app.extra`)
 
-	// Recorded by 0.9.7 or later: default privileges count.
+	// A generator at the current level: default privileges count.
 	exec(`UPDATE pgdac.baseline SET generator = 'pg-dac 0.9.8'`)
 	if rep := check(); !rep.Drifted || rep.Baseline.Level != model.Level {
 		t.Fatalf("a baseline at the current level compares default privileges: %+v", rep)

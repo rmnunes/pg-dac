@@ -164,7 +164,8 @@ func TestViewReplaceCompatible(t *testing.T) {
 		{"rename column", v("a", "integer"), v("b", "integer"), false},
 		{"retype column", v("a", "integer"), v("a", "bigint"), false},
 		{"reorder", v("a", "integer", "b", "text"), v("b", "text", "a", "integer"), false},
-		{"unknown columns (older artifact)", &model.View{}, v("a", "integer"), true},
+		{"columns added to a view with none", &model.View{}, v("a", "integer"), true},
+		{"every column removed", v("a", "integer"), &model.View{}, false},
 	}
 	for _, c := range cases {
 		if got := viewReplaceCompatible(c.prev, c.cur); got != c.want {
@@ -189,8 +190,11 @@ func TestFunctionRecreateReason(t *testing.T) {
 	if r := functionRecreateReason(f("function", "record", "OUT a integer, OUT b text"), f("function", "record", "OUT a bigint, OUT b text")); r == "" {
 		t.Error("OUT parameter type change must force a recreate")
 	}
-	if r := functionRecreateReason(f("function", "", ""), f("function", "bigint", "")); r != "" {
-		t.Errorf("unknown return type (older artifact) must not force a recreate: %q", r)
+	if r := functionRecreateReason(f("function", "record", ""), f("function", "record", "OUT a integer, OUT b text")); r == "" {
+		t.Error("gaining OUT parameters must force a recreate")
+	}
+	if r := functionRecreateReason(f("procedure", "", "a integer"), f("procedure", "", "a integer, b text")); r != "" {
+		t.Errorf("procedures have no result type; an input parameter change is not a recreate: %q", r)
 	}
 }
 

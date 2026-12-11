@@ -130,8 +130,8 @@ func resetIncompleteCache(v embeddedpostgres.PostgresVersion) {
 func markCacheComplete(v embeddedpostgres.PostgresVersion) {
 	dir := binariesCache(v)
 	// The library decides whether to extract by stat'ing bin/pg_ctl — without
-	// the .exe suffix — so on Windows a complete cache still looked empty and
-	// every start re-extracted over files a running instance had open. An
+	// the .exe suffix — so on Windows a complete cache looks empty and every
+	// start would re-extract over files a running instance has open. An
 	// executable copy under the extension-less name satisfies the check and
 	// runs through CreateProcess like any PE file.
 	if runtime.GOOS == "windows" {
@@ -207,7 +207,13 @@ func (i *Instance) newScratchDB(ctx context.Context) (*Scratch, error) {
 			return err
 		}
 		defer c.Close(context.Background())
-		_, err = c.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
+		// DROP DATABASE ... WITH (FORCE) needs PostgreSQL 13; ending the
+		// database's sessions first works on every supported scratch major.
+		if _, err := c.Exec(context.Background(), "SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity "+
+			"WHERE datname = '"+name+"' AND pid <> pg_catalog.pg_backend_pid()"); err != nil {
+			return err
+		}
+		_, err = c.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name)
 		return err
 	}
 	return &Scratch{ConnString: connStr, release: release}, nil
@@ -271,8 +277,6 @@ func VersionFor(major int) embeddedpostgres.PostgresVersion {
 		return embeddedpostgres.V16
 	}
 }
-
-// --- shared-server plumbing ---
 
 type ctxKey struct{}
 

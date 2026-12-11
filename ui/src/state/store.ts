@@ -198,7 +198,7 @@ function loadTreeWidth(): number {
 
 // What a plan depends on besides the object selection: the two sources and
 // every option. Compared against the stored signature to flag a stale plan.
-export function optionsSignature(s: OptionsState & { from: string; to: string }): string {
+function optionsSignature(s: OptionsState & { from: string; to: string }): string {
   const o: Record<string, unknown> = { from: s.from, to: s.to };
   for (const k of OPTION_KEYS) o[k] = s[k];
   return JSON.stringify(o);

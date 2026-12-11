@@ -46,9 +46,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A build without the release public key cannot verify an update, so it does
-/// not look for one (local builds, and every build until the signing key is
-/// set up).
+/// A build without the release public key (a local build, for one) cannot
+/// verify an update, so it does not look for one.
 fn configured(app: &AppHandle) -> bool {
     app.config()
         .plugins

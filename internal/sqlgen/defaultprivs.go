@@ -5,7 +5,6 @@ import (
 
 	"github.com/rmnunes/pg-dac/internal/diff"
 	"github.com/rmnunes/pg-dac/internal/model"
-	"github.com/rmnunes/pg-dac/internal/safety"
 )
 
 // defaultPrivHead renders "ALTER DEFAULT PRIVILEGES FOR ROLE r [IN SCHEMA s]".
@@ -23,14 +22,7 @@ func defaultPrivHead(dp *model.DefaultPrivilege) string {
 // superuser); PostgreSQL refuses otherwise.
 func renderGrantDefault(op diff.Op) []Statement {
 	dp := op.DefaultPriv
-	var plain, grantable []model.Privilege
-	for _, p := range op.Grant.Privileges {
-		if p.Grantable {
-			grantable = append(grantable, p)
-		} else {
-			plain = append(plain, p)
-		}
-	}
+	plain, grantable := splitGrantable(op.Grant.Privileges)
 	var stmts []Statement
 	add := func(privs []model.Privilege, suffix string) {
 		if len(privs) == 0 {
@@ -42,12 +34,10 @@ func renderGrantDefault(op diff.Op) []Statement {
 			Transactional: true,
 		}
 		if op.MissingForRole {
-			s.Hazards = append(s.Hazards, safety.New(safety.MissingRole,
-				"role "+model.QuoteIdent(dp.Role)+" does not exist in the target; create it (or list it in the project's roles) before publishing"))
+			s.Hazards = append(s.Hazards, missingRole(dp.Role))
 		}
 		if op.MissingRole {
-			s.Hazards = append(s.Hazards, safety.New(safety.MissingRole,
-				"role "+model.QuoteIdent(op.Grant.Grantee)+" does not exist in the target; create it (or list it in the project's roles) before publishing"))
+			s.Hazards = append(s.Hazards, missingRole(op.Grant.Grantee))
 		}
 		stmts = append(stmts, s)
 	}
@@ -60,14 +50,7 @@ func renderGrantDefault(op diff.Op) []Statement {
 // Grantable loses only its grant option.
 func renderRevokeDefault(op diff.Op) []Statement {
 	dp := op.DefaultPriv
-	var full, option []model.Privilege
-	for _, p := range op.Grant.Privileges {
-		if p.Grantable {
-			option = append(option, p)
-		} else {
-			full = append(full, p)
-		}
-	}
+	full, option := splitGrantable(op.Grant.Privileges)
 	target := " ON " + strings.ToUpper(dp.ObjectType) + " FROM " + granteeName(op.Grant.Grantee) + ";"
 	var stmts []Statement
 	if len(option) > 0 {

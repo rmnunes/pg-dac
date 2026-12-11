@@ -110,8 +110,7 @@ The window is laid out like SSDT's Schema Compare:
 
 Every dialog is a native `<dialog>`: `Escape` closes it (or cancels a running compare), focus is
 trapped inside and returns to the opener. Every control has an accessible name; the colour
-tokens in `src/styles.css` meet WCAG AA contrast. `UX-REVIEW.md` records the evaluation that
-led to this layout and the re-audit after it.
+tokens in `src/styles.css` meet WCAG AA contrast; axe-core reports no violations.
 
 ## Build a release
 

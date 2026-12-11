@@ -136,7 +136,7 @@ func (x *expansion) recreateExprUser(u exprUser, fnKey string) {
 		}
 		table, col, note := u.table, u.col, kept
 		if desiredTable != nil {
-			if c := findColumn(desiredTable, u.col.Name); c != nil {
+			if c := desiredTable.Column(u.col.Name); c != nil {
 				table, col, note = desiredTable, c, ""
 			}
 		}
@@ -221,15 +221,6 @@ func (x *expansion) desiredIndex(owner model.ObjRef, name string) *model.Index {
 	for _, ix := range indexes {
 		if ix.Name == name {
 			return ix
-		}
-	}
-	return nil
-}
-
-func findColumn(t *model.Table, name string) *model.Column {
-	for _, c := range t.Columns {
-		if c.Name == name {
-			return c
 		}
 	}
 	return nil

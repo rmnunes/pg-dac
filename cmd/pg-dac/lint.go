@@ -28,6 +28,9 @@ func newLintCmd() *cobra.Command {
 			"with severity, count and affected objects — the Squawk-style lint for pg-dac's own\n" +
 			"generated DDL. Exit code 2 when a hazard at or above --fail-on is present.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if failOn != "none" && severityOrder(safety.Severity(failOn)) == 0 {
+				return fmt.Errorf("--fail-on must be error, warning, info or none, got %q", failOn)
+			}
 			res, err := f.compare(cmd)
 			if err != nil {
 				return err
@@ -63,7 +66,7 @@ func newLintCmd() *cobra.Command {
 	}
 	f.bind(cmd)
 	cmd.Flags().StringVar(&format, "format", "text", "output format: text | json")
-	cmd.Flags().StringVar(&failOn, "fail-on", "error", "fail (exit 2) when a hazard of this severity or higher is present: error | warning | none")
+	cmd.Flags().StringVar(&failOn, "fail-on", "error", "fail (exit 2) when a hazard of this severity or higher is present: error | warning | info | none")
 	return cmd
 }
 
@@ -134,16 +137,11 @@ func severityOrder(s safety.Severity) int {
 	return 0
 }
 
+// lintFails reports whether a hazard at or above the failOn severity is
+// present; "none" never fails.
 func lintFails(rep lintOutput, failOn string) bool {
-	threshold := 0
-	switch failOn {
-	case "error":
-		threshold = 3
-	case "warning":
-		threshold = 2
-	case "info":
-		threshold = 1
-	default:
+	threshold := severityOrder(safety.Severity(failOn))
+	if threshold == 0 {
 		return false
 	}
 	for _, h := range rep.Hazards {

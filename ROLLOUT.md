@@ -81,7 +81,9 @@ pg-dac publish --from "$DSN" --to "app-$GIT_SHA.pgdac" --require-key "$KEY" --va
 
 ## 6. Known limits to plan around
 
-See STATUS.md "Known limitations": ownership is compared only for a project with `owner:`; partitions
-are created and dropped but not attached/detached; renames in a database → project update appear
-as drop + add (record them in the refactorlog); imperative project files cannot be updated in
-place; `.pgdac`/`.pgbac` are compressed, not encrypted.
+See STATUS.md "Known limitations": a generated column blocks dropping a function it calls or
+retyping a column it reads (PostgreSQL refuses at publish time); ownership is compared only for a
+project with `owner:`; detaching a partition needs the live target (it is planned from its
+catalog); renames in a database → project update appear as drop + add (record them in the
+refactorlog); imperative project files cannot be updated in place; `.pgdac`/`.pgbac` are
+compressed, not encrypted, and artifacts from another format must be rebuilt.

@@ -134,3 +134,48 @@ func TestDefaultMajor(t *testing.T) {
 		}
 	}
 }
+
+// Release drops the scratch database even while a session is still connected
+// to it, on every supported major (the shared server of the desktop app's
+// daemon lives for hours; a database left behind per comparison adds up).
+func TestReleaseDropsTheScratchDatabase(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping embedded-postgres test in -short mode")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	ctx, cleanup := WithShared(ctx)
+	defer cleanup()
+
+	sc, err := Acquire(ctx, DefaultMajor())
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	cfg, err := pgx.ParseConfig(sc.ConnString)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := cfg.Database
+	lingering, err := pgx.Connect(ctx, sc.ConnString)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer lingering.Close(context.Background())
+
+	if err := sc.Release(); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	cfg.Database = "postgres"
+	admin, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("connect to the server: %v", err)
+	}
+	defer admin.Close(ctx)
+	var left bool
+	if err := admin.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, name).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left {
+		t.Fatalf("scratch database %s is still there after Release", name)
+	}
+}

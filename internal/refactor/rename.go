@@ -27,8 +27,9 @@ func ApplyToModel(target *model.Database, renames []Rename) *model.Database {
 	return out
 }
 
-// clone deep-copies a model through its canonical JSON (every field is
-// serializable); the copy is sorted like any freshly unmarshaled model.
+// clone deep-copies a model through its canonical JSON; the copy is sorted
+// like any freshly unmarshaled model, and gets back what partitions hold
+// through their parents, which the JSON leaves out.
 func clone(db *model.Database) *model.Database {
 	data, err := db.Marshal()
 	if err != nil {
@@ -38,6 +39,7 @@ func clone(db *model.Database) *model.Database {
 	if err != nil {
 		return db
 	}
+	cp.TakeInherited(db)
 	return cp
 }
 
@@ -199,6 +201,13 @@ func renameColumn(db *model.Database, schema, table, from, to string) {
 		return
 	}
 	c.Name = to
+	fixColDeps := func(refs []model.ColumnRef) {
+		for i := range refs {
+			if refs[i].Schema == schema && refs[i].Table == table && refs[i].Column == from {
+				refs[i].Column = to
+			}
+		}
+	}
 	for _, other := range t.Columns {
 		other.Default = replaceIdent(other.Default, from, to)
 		other.GeneratedExpr = replaceIdent(other.GeneratedExpr, from, to)
@@ -220,7 +229,6 @@ func renameColumn(db *model.Database, schema, table, from, to string) {
 		con.Definition = replaceIdent(con.Definition, from, to)
 	}
 	for _, ix := range t.Indexes {
-		ix.Definition = replaceAfter(ix.Definition, " USING ", "", "") // no-op placeholder keeps the structure explicit
 		ix.Definition = replaceIdentAfter(ix.Definition, " USING ", from, to)
 		for i := range ix.Columns {
 			if ix.Columns[i] == from {
@@ -253,18 +261,10 @@ func renameColumn(db *model.Database, schema, table, from, to string) {
 			}
 		}
 		for _, v := range s.Views {
-			for i := range v.ColumnDeps {
-				if v.ColumnDeps[i].Schema == schema && v.ColumnDeps[i].Table == table && v.ColumnDeps[i].Column == from {
-					v.ColumnDeps[i].Column = to
-				}
-			}
+			fixColDeps(v.ColumnDeps)
 		}
 		for _, mv := range s.MatViews {
-			for i := range mv.ColumnDeps {
-				if mv.ColumnDeps[i].Schema == schema && mv.ColumnDeps[i].Table == table && mv.ColumnDeps[i].Column == from {
-					mv.ColumnDeps[i].Column = to
-				}
-			}
+			fixColDeps(mv.ColumnDeps)
 		}
 	}
 }
@@ -302,23 +302,22 @@ func renameFunction(db *model.Database, schema, fromSig, toSchema, to string) {
 			f.Definition = replaceQualified(f.Definition, schema, fromName, toSchema, to)
 		}
 	}
+	fixRefs := func(refs []model.ObjRef) {
+		for i := range refs {
+			if refs[i].Kind == model.KindFunction && refs[i].Schema == schema && refs[i].Name == fromSig {
+				refs[i].Schema, refs[i].Name = toSchema, toSig
+			}
+		}
+	}
 	for _, sc := range db.Schemas {
 		for _, v := range sc.Views {
-			for i := range v.DependsOn {
-				if v.DependsOn[i].Kind == model.KindFunction && v.DependsOn[i].Schema == schema && v.DependsOn[i].Name == fromSig {
-					v.DependsOn[i].Schema, v.DependsOn[i].Name = toSchema, toSig
-				}
-			}
+			fixRefs(v.DependsOn)
 			for _, tr := range v.Triggers {
 				retargetTrigger(tr, schema, fromSig, fromName, toSchema, to, toSig)
 			}
 		}
 		for _, mv := range sc.MatViews {
-			for i := range mv.DependsOn {
-				if mv.DependsOn[i].Kind == model.KindFunction && mv.DependsOn[i].Schema == schema && mv.DependsOn[i].Name == fromSig {
-					mv.DependsOn[i].Schema, mv.DependsOn[i].Name = toSchema, toSig
-				}
-			}
+			fixRefs(mv.DependsOn)
 		}
 		for _, t := range sc.Tables {
 			for _, tr := range t.Triggers {
@@ -326,11 +325,7 @@ func renameFunction(db *model.Database, schema, fromSig, toSchema, to string) {
 			}
 		}
 		for _, f := range sc.Functions {
-			for i := range f.DependsOn {
-				if f.DependsOn[i].Kind == model.KindFunction && f.DependsOn[i].Schema == schema && f.DependsOn[i].Name == fromSig {
-					f.DependsOn[i].Schema, f.DependsOn[i].Name = toSchema, toSig
-				}
-			}
+			fixRefs(f.DependsOn)
 		}
 	}
 }

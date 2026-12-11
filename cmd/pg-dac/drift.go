@@ -10,6 +10,7 @@ import (
 	"github.com/rmnunes/pg-dac/internal/dbconn"
 	"github.com/rmnunes/pg-dac/internal/drift"
 	"github.com/rmnunes/pg-dac/internal/introspect"
+	"github.com/rmnunes/pg-dac/internal/journal"
 	"github.com/rmnunes/pg-dac/internal/publish"
 	"github.com/rmnunes/pg-dac/internal/source"
 	"github.com/rmnunes/pg-dac/internal/validate"
@@ -31,7 +32,7 @@ func newDriftCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			if !source.IsConnString(from) {
-				return fmt.Errorf("--from must be a database connection string (got %q)", from)
+				return fmt.Errorf("--from must be a database connection string (got %q)", dbconn.Redact(from))
 			}
 			conn, err := dbconn.Connect(ctx, from)
 			if err != nil {
@@ -98,7 +99,7 @@ func newBaselineCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			if !source.IsConnString(from) {
-				return fmt.Errorf("--from must be a database connection string (got %q)", from)
+				return fmt.Errorf("--from must be a database connection string (got %q)", dbconn.Redact(from))
 			}
 			conn, err := dbconn.Connect(ctx, from)
 			if err != nil {
@@ -153,6 +154,11 @@ type deploymentJSON struct {
 	Error     string `json:"error,omitempty"`
 }
 
+func deploymentJSONOf(d *journal.Deployment) *deploymentJSON {
+	return &deploymentJSON{ID: d.ID, StartedAt: d.StartedAt.Format(time.RFC3339), Status: d.Status, Source: d.Source,
+		Generator: d.Generator, Deployer: d.Deployer, Done: d.Done, Total: d.Total, Error: d.Error}
+}
+
 type baselineJSON struct {
 	ID         int64  `json:"id"`
 	RecordedAt string `json:"recordedAt"`
@@ -173,8 +179,7 @@ func driftJSONOf(rep *drift.Report) driftJSON {
 		}
 	}
 	if d := rep.Interrupted; d != nil {
-		out.Interrupted = &deploymentJSON{ID: d.ID, StartedAt: d.StartedAt.Format(time.RFC3339), Status: d.Status,
-			Source: d.Source, Generator: d.Generator, Deployer: d.Deployer, Done: d.Done, Total: d.Total, Error: d.Error}
+		out.Interrupted = deploymentJSONOf(d)
 		out.OwnChanges = rep.Own
 		out.Unreplayed = rep.Unreplayed
 		if rep.ReplayErr != nil {

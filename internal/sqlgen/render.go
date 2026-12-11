@@ -1,7 +1,7 @@
 package sqlgen
 
 import (
-	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -73,12 +73,7 @@ func renderRelOptions(opts map[string]string) string {
 	for k := range opts {
 		keys = append(keys, k)
 	}
-	// deterministic order
-	for i := 1; i < len(keys); i++ {
-		for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
-			keys[j], keys[j-1] = keys[j-1], keys[j]
-		}
-	}
+	sort.Strings(keys)
 	parts := make([]string, len(keys))
 	for i, k := range keys {
 		parts[i] = k + "=" + opts[k]
@@ -86,7 +81,7 @@ func renderRelOptions(opts map[string]string) string {
 	return strings.Join(parts, ", ")
 }
 
-func renderAddColumn(op diff.Op, opts Options) []Statement {
+func renderAddColumn(op diff.Op) []Statement {
 	c := op.Column
 	s := Statement{
 		SQL:           "ALTER TABLE " + op.Table.QualifiedName() + " ADD COLUMN " + columnDef(c) + ";",
@@ -96,10 +91,6 @@ func renderAddColumn(op diff.Op, opts Options) []Statement {
 	if c.NotNull && c.Default == "" && c.Identity == "" && c.Generated == "" {
 		s.Hazards = append(s.Hazards, safety.New(safety.Correctness,
 			"adding a NOT NULL column without a default fails on a non-empty table"))
-	}
-	if c.Default != "" && !safety.MetadataOnlyAddColumn(opts.TargetMajor) {
-		s.Hazards = append(s.Hazards, safety.New(safety.TableRewrite,
-			"adding a column with a default rewrites the table before PostgreSQL 11"))
 	}
 	stmts := []Statement{s}
 	stmts = append(stmts, commentOn("COLUMN", op.Table.QualifiedName()+"."+model.QuoteIdent(c.Name), c.Comment)...)
@@ -472,7 +463,7 @@ func renderSequenceOwner(s *model.Sequence) string {
 }
 
 // renderAlterColumnIdentity reconciles a column's identity attribute, including
-// the common legacy conversion from a serial-style default to an identity column.
+// turning a serial-style column (a nextval default) into an identity column.
 func renderAlterColumnIdentity(op diff.Op) []Statement {
 	t := op.Table.QualifiedName()
 	col := model.QuoteIdent(op.Column.Name)
@@ -632,14 +623,10 @@ func terminate(sql string) string {
 // genName builds a deterministic, length-bounded identifier for a generated
 // staging object (PostgreSQL truncates identifiers at 63 bytes).
 func genName(prefix, a, b string) string {
-	name := fmt.Sprintf("%s_%s_%s", prefix, a, b)
-	if len(name) > 63 {
-		name = name[:63]
-	}
-	return name
+	return model.TruncateIdent(prefix+"_"+a+"_"+b, model.MaxIdentLen)
 }
 
-// --- WP3: table/column attributes, trigger state, comments, unsupported changes ---
+// --- table/column attributes, trigger state, comments, unsupported changes ---
 
 func renderSetLogged(op diff.Op) []Statement {
 	mode := "LOGGED"
@@ -798,12 +785,8 @@ func renderComment(op diff.Op) []Statement {
 		case model.KindCollation:
 			spec = "COLLATION " + qn
 		case model.KindFunction:
-			// Owner.Name is "name(identity args)"; ROUTINE covers functions and procedures.
-			name, args := owner.Name, ""
-			if p := strings.IndexByte(name, '('); p >= 0 {
-				name, args = name[:p], name[p:]
-			}
-			spec = "ROUTINE " + model.QualifiedName(owner.Schema, name) + args
+			// ROUTINE covers functions and procedures.
+			spec = "ROUTINE " + routineSignature(owner)
 		default:
 			spec = string(owner.Kind) + " " + qn
 		}

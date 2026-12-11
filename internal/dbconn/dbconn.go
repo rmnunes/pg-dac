@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"strings"
 	"time"
 
@@ -103,14 +104,36 @@ func LooksLikeConnString(s string) bool {
 }
 
 // Redact is how a source spec may be shown, logged or stored: a connection
-// string becomes the server it names (Describe), which carries no password;
-// a path or an artifact name is returned as it is.
+// string becomes the server it names (Describe), which carries no password.
+// A spec pg-dac does not take for a connection string but that carries
+// credentials anyway — an upper-case URL scheme, a .NET-style
+// "Host=…;Password=…" string — is not shown at all. A path or an artifact name
+// is returned as it is.
 func Redact(spec string) string {
-	if LooksLikeConnString(spec) {
+	switch {
+	case LooksLikeConnString(spec):
 		return Describe(spec)
+	case mentionsCredentials(spec):
+		return "(a connection string, not shown: it carries credentials)"
 	}
 	return spec
 }
+
+// mentionsCredentials reports whether s holds a password in any of the forms
+// connection strings use: a password or pwd keyword in any case, or user
+// information in a URL.
+func mentionsCredentials(s string) bool {
+	if passwordKeyword.MatchString(s) {
+		return true
+	}
+	if i := strings.Index(s, "://"); i >= 0 {
+		authority, _, _ := strings.Cut(s[i+3:], "/")
+		return strings.Contains(authority, "@")
+	}
+	return false
+}
+
+var passwordKeyword = regexp.MustCompile(`(?i)\b(password|pwd)\s*=`)
 
 // Describe names the server a connection string points at — host, port and
 // database — without its password, for error messages.

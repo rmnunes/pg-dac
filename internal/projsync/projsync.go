@@ -119,12 +119,20 @@ func (p *Plan) Empty() bool { return len(p.Changes) == 0 && len(p.RolesAdded) ==
 // Objects the comparison leaves alone keep their files byte for byte.
 func Build(idx *Index, man *project.Manifest, from, to *model.Database, res *engine.Result) (*Plan, error) {
 	plan := &Plan{dir: idx.dir}
+	toFiles, err := engine.ProjectFiles(to)
+	if err != nil {
+		return nil, err
+	}
+	fromFiles, err := engine.ProjectFiles(from)
+	if err != nil {
+		return nil, err
+	}
 	rendered := map[string]engine.ProjectFile{}
-	for _, f := range engine.ProjectFiles(to) {
+	for _, f := range toFiles {
 		rendered[f.Owner.Key()] = f
 	}
 	fromRendered := map[string]string{}
-	for _, f := range engine.ProjectFiles(from) {
+	for _, f := range fromFiles {
 		fromRendered[f.Owner.Key()] = f.SQL
 	}
 	dropped := map[string]bool{}

@@ -129,7 +129,10 @@ func writeProject(cmd *cobra.Command, dir, name, version string, schemas []strin
 	if project.Exists(dir) {
 		return fmt.Errorf("%s already holds a project (%s); to bring it up to date run: pg-dac publish --from %s --to <database>", dir, project.ManifestName, dir)
 	}
-	files := engine.ProjectFiles(m)
+	files, err := engine.ProjectFiles(m)
+	if err != nil {
+		return err
+	}
 	for _, f := range files {
 		path := filepath.Join(dir, filepath.FromSlash(f.Path))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -228,9 +231,6 @@ func newInspectCmd() *cobra.Command {
 				fmt.Fprintf(w, "Deploy:      policy %q, %d pre-deploy, %d post-deploy script(s)\n",
 					m.Deploy.DropPolicy, len(m.Deploy.PreDeploy), len(m.Deploy.PostDeploy))
 			}
-			if m.FormatVersion < artifact.FormatVersion {
-				fmt.Fprintf(w, "Format:      %d (current %d) — rebuild to get the current signature scheme and canonical form\n", m.FormatVersion, artifact.FormatVersion)
-			}
 
 			if !o.IntegrityOK {
 				return fmt.Errorf("artifact integrity check FAILED (corrupt or tampered)")
@@ -239,17 +239,14 @@ func newInspectCmd() *cobra.Command {
 				return fmt.Errorf("artifact signature verification FAILED")
 			}
 			if requireKey != "" {
-				if !o.Signed {
-					return fmt.Errorf("artifact is unsigned but --require-key was given")
-				}
-				if o.Fingerprint() != requireKey {
-					return fmt.Errorf("artifact signed by key %s, not the required %s", o.Fingerprint(), requireKey)
+				if _, err := artifact.Trust(args[0], o.Fingerprint(), o.Signed, requireKey, nil); err != nil {
+					return err
 				}
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&requireKey, "require-key", "", "fail unless the artifact is signed by this key fingerprint")
+	cmd.Flags().StringVar(&requireKey, "require-key", "", "fail unless the artifact or archive is signed by this key fingerprint")
 	return cmd
 }
 

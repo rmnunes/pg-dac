@@ -28,14 +28,13 @@ func publishToProject(cmd *cobra.Command, f *commonFlags, dryRun bool) error {
 	if err != nil {
 		return fmt.Errorf("--from: %w", err)
 	}
-	// The desired state's deployment content is irrelevant here; the project
-	// being updated supplies the comparison defaults.
+	// The desired state's deploy scripts do not run here; its compare settings
+	// and drop policy apply where it sets them, the target project's elsewhere.
 	dplan, err := f.loadDeployPlan(cmd)
 	if err != nil {
 		return err
 	}
 	deploy.WithProjectDefaults(dplan, man)
-	f.dropPolicy = dplan.DropPolicy
 
 	pr, err := publish.Project(cmd.Context(), publish.ProjectRequest{
 		Dir: dir, Manifest: man, Source: f.to, SourceOptions: srcOpts, Engine: f.options(),

@@ -13,6 +13,7 @@ import (
 	"github.com/rmnunes/pg-dac/internal/deploy"
 	"github.com/rmnunes/pg-dac/internal/devdb"
 	"github.com/rmnunes/pg-dac/internal/engine"
+	"github.com/rmnunes/pg-dac/internal/model"
 	"github.com/rmnunes/pg-dac/internal/project"
 )
 
@@ -136,5 +137,22 @@ func TestRunScripts(t *testing.T) {
 	}
 	if err := deploy.Run(ctx, conn, []deploy.Script{{Name: "bad", SQL: "SELECT * FROM nowhere;"}}, nil, nil); err == nil || !strings.Contains(err.Error(), "bad") {
 		t.Errorf("a failing script must report its name, got %v", err)
+	}
+}
+
+// An artifact whose embedded manifest or refactorlog cannot be read is refused:
+// ignoring a refactorlog would turn its renames into drops and creates.
+func TestForSourceRefusesUnreadableArtifactParts(t *testing.T) {
+	for _, part := range []string{artifact.PartProject, artifact.PartRefactorLog} {
+		path := filepath.Join(t.TempDir(), "app.pgdac")
+		if _, err := artifact.Build(path, &model.Database{}, artifact.BuildOptions{
+			Extra: []artifact.ExtraPart{{Name: part, Data: []byte("{ not: [valid")}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := deploy.ForSource(path)
+		if err == nil || !strings.Contains(err.Error(), part) {
+			t.Errorf("%s: ForSource error = %v, want one naming the part", part, err)
+		}
 	}
 }

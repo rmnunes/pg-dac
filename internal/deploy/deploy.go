@@ -79,7 +79,7 @@ func ForSource(spec string) (*Plan, error) {
 		if err != nil {
 			return nil, err
 		}
-		return fromArtifact(o), nil
+		return fromArtifact(spec, o)
 	}
 	fi, err := os.Stat(spec)
 	if err != nil || !fi.IsDir() || !project.Exists(spec) {
@@ -122,23 +122,27 @@ func readScripts(dir string, list func(string) ([]string, error)) ([]Script, err
 	return out, nil
 }
 
-func fromArtifact(o *artifact.Opened) *Plan {
+func fromArtifact(spec string, o *artifact.Opened) (*Plan, error) {
 	plan := &Plan{}
 	if o.Manifest.Deploy != nil {
 		plan.DropPolicy = o.Manifest.Deploy.DropPolicy
 	}
 	plan.ManifestYAML = o.Parts[artifact.PartProject]
 	if len(plan.ManifestYAML) > 0 {
-		if m, err := project.Parse(plan.ManifestYAML); err == nil {
-			plan.Compare = m.Compare
-			plan.Variables = m.Variables
-			plan.Owner = m.Owner
+		m, err := project.Parse(plan.ManifestYAML)
+		if err != nil {
+			return nil, fmt.Errorf("%s: its %s: %w", spec, artifact.PartProject, err)
 		}
+		plan.Compare = m.Compare
+		plan.Variables = m.Variables
+		plan.Owner = m.Owner
 	}
 	if data, ok := o.Parts[artifact.PartRefactorLog]; ok {
-		if log, err := refactor.Parse(data); err == nil {
-			plan.Refactor = log
+		log, err := refactor.Parse(data)
+		if err != nil {
+			return nil, fmt.Errorf("%s: its %s: %w", spec, artifact.PartRefactorLog, err)
 		}
+		plan.Refactor = log
 	}
 	for _, name := range partsUnder(o, artifact.PartPreDeployDir) {
 		plan.Pre = append(plan.Pre, Script{Name: name, SQL: string(o.Parts[name])})
@@ -146,7 +150,7 @@ func fromArtifact(o *artifact.Opened) *Plan {
 	for _, name := range partsUnder(o, artifact.PartPostDeployDir) {
 		plan.Post = append(plan.Post, Script{Name: name, SQL: string(o.Parts[name])})
 	}
-	return plan
+	return plan, nil
 }
 
 // partsUnder lists an artifact's parts below a directory prefix in name order

@@ -8,7 +8,7 @@ import { create } from "zustand";
 import { checkForUpdate, downloadUpdate, installUpdate, onUpdateProgress } from "../ipc/client";
 import type { UpdateInfo } from "../ipc/types";
 
-export type UpdatePhase =
+type UpdatePhase =
   | { kind: "idle" }
   | { kind: "checking"; manual: boolean }
   /** A newer version exists. `error` is set when a download attempt failed. */
@@ -33,8 +33,8 @@ interface UpdateStore {
 }
 
 /** First automatic check after launch, then the interval between checks. */
-export const FIRST_CHECK_MS = 3_000;
-export const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+const FIRST_CHECK_MS = 3_000;
+const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 

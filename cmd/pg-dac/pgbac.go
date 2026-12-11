@@ -130,20 +130,22 @@ func inspectPgbac(cmd *cobra.Command, path, requireKey string) error {
 // newImportCmd recreates a .pgbac in an empty database (SqlPackage Import).
 func newImportCmd() *cobra.Command {
 	var file, target, requireKey string
-	var noBaseline bool
+	var noBaseline, noOwner bool
 	cmd := &cobra.Command{
 		Use:   "import",
 		Short: "Import a .pgbac (schema and data) into an EMPTY database",
 		Long: "Verifies the archive, creates the schema (pre-data objects first), loads every table with COPY,\n" +
 			"restores sequence positions, then adds keys, indexes, triggers and policies and fills\n" +
-			"materialized views — pg_dump's order. The target must not already hold the archive's schemas;\n" +
-			"roles the archive grants to must exist. Records the result as the target's drift baseline.",
+			"materialized views — pg_dump's order — and gives each object back to the role that owned it\n" +
+			"in the exported database (pg_restore's default; --no-owner keeps everything under the importing\n" +
+			"role). The target must not already hold the archive's schemas; roles the archive grants to or\n" +
+			"has as owners must exist. Records the result as the target's drift baseline.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			keys, err := artifact.TrustedKeysFor(requireKey)
 			if err != nil {
 				return err
 			}
-			opts := pgbac.ImportOptions{RequireKey: requireKey, TrustedKeys: keys, NoBaseline: noBaseline, Generator: "pg-dac " + appVersion(),
+			opts := pgbac.ImportOptions{RequireKey: requireKey, TrustedKeys: keys, NoBaseline: noBaseline, NoOwner: noOwner, Generator: "pg-dac " + appVersion(),
 				Progress: func(msg string) { fmt.Fprintln(cmd.ErrOrStderr(), msg) }}
 			rep, err := pgbac.Import(cmd.Context(), target, file, opts)
 			if err != nil {
@@ -151,6 +153,9 @@ func newImportCmd() *cobra.Command {
 			}
 			printWarnings(cmd, "--file", rep.Warnings)
 			fmt.Fprintf(cmd.OutOrStdout(), "Imported %s: %d statement(s), %d table(s), %d row(s)", file, rep.Statements, rep.Tables, rep.Rows)
+			if rep.Owners > 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), ", %d owner(s) restored", rep.Owners)
+			}
 			if !noBaseline {
 				fmt.Fprint(cmd.OutOrStdout(), "; baseline recorded")
 			}
@@ -163,6 +168,7 @@ func newImportCmd() *cobra.Command {
 	fl.StringVar(&target, "target", "", "connection string of the empty database to fill")
 	fl.StringVar(&requireKey, "require-key", "", "fail unless the archive is signed by this key fingerprint (default: the trusted_keys file, if any)")
 	fl.BoolVar(&noBaseline, "no-baseline", false, "do not record the imported schema as the target's drift baseline")
+	fl.BoolVar(&noOwner, "no-owner", false, "keep every object under the importing role instead of restoring the archive's owners")
 	_ = cmd.MarkFlagRequired("file")
 	_ = cmd.MarkFlagRequired("target")
 	return cmd

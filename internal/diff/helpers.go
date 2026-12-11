@@ -464,12 +464,8 @@ func matViewsOf(s *model.Schema) []*model.MaterializedView {
 // viewReplaceCompatible reports whether cur can replace prev with CREATE OR
 // REPLACE VIEW: PostgreSQL allows that only when the existing columns keep their
 // names and types in the same positions and new columns are appended at the
-// end. Unknown column lists (a model from an older artifact) are assumed
-// compatible, which is the pre-WP2 behavior.
+// end.
 func viewReplaceCompatible(prev, cur *model.View) bool {
-	if len(prev.Columns) == 0 || len(cur.Columns) == 0 {
-		return true
-	}
 	if len(cur.Columns) < len(prev.Columns) {
 		return false
 	}
@@ -484,16 +480,14 @@ func viewReplaceCompatible(prev, cur *model.View) bool {
 // functionRecreateReason returns why a changed function cannot be applied with
 // CREATE OR REPLACE (empty when it can): a different result type, a function
 // turned into a procedure or back, or a change to OUT parameters (which alter
-// the result row type). Unknown metadata (older artifacts) is treated as
-// compatible.
+// the result row type).
 func functionRecreateReason(prev, cur *model.Function) string {
 	switch {
 	case prev.Kind != cur.Kind:
 		return "routine kind changed (" + prev.Kind + " → " + cur.Kind + "); CREATE OR REPLACE cannot change it, so the routine is recreated"
-	case prev.ReturnType != "" && cur.ReturnType != "" && prev.ReturnType != cur.ReturnType:
+	case prev.ReturnType != cur.ReturnType:
 		return "return type changed (" + prev.ReturnType + " → " + cur.ReturnType + "); CREATE OR REPLACE cannot change it, so the function is recreated"
-	case prev.Arguments != "" && cur.Arguments != "" && prev.Arguments != cur.Arguments &&
-		(hasOutParams(prev.Arguments) || hasOutParams(cur.Arguments)):
+	case prev.Arguments != cur.Arguments && (hasOutParams(prev.Arguments) || hasOutParams(cur.Arguments)):
 		return "OUT parameters changed; CREATE OR REPLACE cannot change the result row type, so the function is recreated"
 	}
 	return ""

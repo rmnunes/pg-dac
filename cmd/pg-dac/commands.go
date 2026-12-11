@@ -43,11 +43,11 @@ type commonFlags struct {
 	vars              []string
 	cmd               *cobra.Command
 
-	// dropPolicy is the desired-state source's manifest drop policy, applied as
-	// the default unless --drop-objects-not-in-source was given explicitly.
-	dropPolicy     string
+	// dropObjectsSet records that --drop-objects-not-in-source was given.
 	dropObjectsSet bool
-	plan           *deploy.Plan
+	// plan is the desired-state source's deployment plan (loadDeployPlan); its
+	// drop policy and compare: block are the defaults options() starts from.
+	plan *deploy.Plan
 }
 
 func (f *commonFlags) bind(cmd *cobra.Command) {
@@ -92,13 +92,12 @@ func (f *commonFlags) sourceOptions() (source.Options, error) {
 }
 
 // loadDeployPlan reads the desired-state source's deployment plan (pre/post
-// scripts, drop policy, refactorlog) and records the policy for options().
+// scripts, drop policy, refactorlog) and keeps it for options().
 func (f *commonFlags) loadDeployPlan(cmd *cobra.Command) (*deploy.Plan, error) {
 	plan, err := deploy.ForSource(f.to)
 	if err != nil {
 		return nil, fmt.Errorf("--to: %w", err)
 	}
-	f.dropPolicy = plan.DropPolicy
 	f.dropObjectsSet = cmd.Flags().Changed("drop-objects-not-in-source")
 	f.plan = plan
 	return plan, nil
@@ -155,8 +154,8 @@ func (f *commonFlags) resolveModels(cmd *cobra.Command) (from, to *model.Databas
 	return from, to, nil
 }
 
-// printWarnings writes deduplicated unsupported-object warnings for a source to
-// stderr, so they never corrupt script/report output on stdout.
+// printWarnings writes the warnings about one source (or the plan) to stderr,
+// so they never corrupt script/report output on stdout.
 func printWarnings(cmd *cobra.Command, label string, warns []string) {
 	for _, w := range warns {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning (%s): %s\n", label, w)
@@ -211,8 +210,8 @@ func (f *commonFlags) options() engine.Options {
 	opts.AllowIncompatiblePlatform = f.allowIncompatible
 	// The source's pgdac.yaml dropPolicy and compare: block are the defaults; an
 	// explicitly given flag wins.
-	deploy.ApplyDropPolicy(&opts, f.dropPolicy)
 	if f.plan != nil {
+		deploy.ApplyDropPolicy(&opts, f.plan.DropPolicy)
 		deploy.ApplyCompareSettings(&opts, f.plan.Compare)
 		deploy.ApplyOwner(&opts, f.plan)
 	}

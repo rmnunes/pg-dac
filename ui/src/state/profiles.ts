@@ -46,7 +46,7 @@ export function dbDisplay(dsn: string): string {
   return "database";
 }
 
-export const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() || p;
+const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() || p;
 
 // maskValue is the safe, secret-free label for a profile's value.
 export function maskValue(kind: ProfileKind, value: string): string {

@@ -115,14 +115,7 @@ func expandDefaultPrivileges(cs *diff.ChangeSet, from, to *model.Database, opts 
 		}
 		return acl{}
 	}
-	var roles map[string]bool
-	if from != nil && len(from.Roles) > 0 {
-		roles = map[string]bool{}
-		for _, r := range from.Roles {
-			roles[r] = true
-		}
-	}
-	missing := func(r string) bool { return roles != nil && r != "" && !roles[r] }
+	missing := lacksRole(from)
 
 	out := &diff.ChangeSet{Ops: append([]diff.Op(nil), cs.Ops...), Warnings: cs.Warnings}
 	for _, k := range keys {
@@ -134,13 +127,11 @@ func expandDefaultPrivileges(cs *diff.ChangeSet, from, to *model.Database, opts 
 		ref := entry.Ref()
 		have, need := effective(cur, k), effective(want, k)
 		for _, g := range grantsNeeded(have, need) {
-			g := g
 			out.Ops = append(out.Ops, diff.Op{Type: diff.OpGrantDefault, Owner: ref, DefaultPriv: entry, Grant: &g,
 				MissingRole: missing(g.Grantee), MissingForRole: missing(k.role)})
 		}
 		if want != nil || opts.DropObjectsNotInSource {
 			for _, g := range revokesNeeded(have, need) {
-				g := g
 				out.Ops = append(out.Ops, diff.Op{Type: diff.OpRevokeDefault, Owner: ref, DefaultPriv: entry, Grant: &g})
 			}
 		}

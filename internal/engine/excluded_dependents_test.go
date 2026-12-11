@@ -77,8 +77,7 @@ CREATE MATERIALIZED VIEW m1 AS SELECT a FROM v1;`, build.Options{})
 	}
 }
 
-// TestExcludedFunctionOverViewIsRecreated reproduces the DEV failure: the
-// target has a view over a column whose type changes and a function whose
+// TestExcludedFunctionOverViewIsRecreated: the target has a view over a column whose type changes and a function whose
 // signature returns that view's row type; the source has neither and the user
 // excludes both drops. PostgreSQL refuses to drop the view while the function
 // exists, so the function must be dropped first and recreated after the view

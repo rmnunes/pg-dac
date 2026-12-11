@@ -41,7 +41,7 @@ func newPublishCmd() *cobra.Command {
 				if project.Exists(strings.TrimPrefix(f.from, "file://")) {
 					return publishToProject(cmd, f, dryRun)
 				}
-				return fmt.Errorf("--from must be a database connection string or a project directory for publish (got %q)", f.from)
+				return fmt.Errorf("--from must be a database connection string or a project directory for publish (got %q)", dbconn.Redact(f.from))
 			}
 			srcOpts, err := f.sourceOptions()
 			if err != nil {
@@ -121,6 +121,7 @@ func newPublishCmd() *cobra.Command {
 			case res.UpToDate:
 				fmt.Fprintln(out, "Target is already up to date.")
 			case dryRun:
+				// publish.Run has refused any placeholder that does not resolve.
 				for _, s := range res.Pre {
 					sql, _ := deploy.Substitute(s.SQL, res.Variables)
 					fmt.Fprintf(out, "-- pre-deploy script: %s\n%s\n\n", s.Name, sql)

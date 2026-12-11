@@ -23,8 +23,8 @@ import (
 // view, views on views, a trigger, RLS, a materialized view, an expression
 // index, a custom collation, an extension type, a cross-schema sequence
 // default, a constraint kept NOT VALID, and default privileges (schema-scoped and
-// database-wide). Each of these broke the from-empty bootstrap at some point;
-// this fixture is the regression gate for all of them.
+// database-wide). Each of them is a way the from-empty bootstrap can fail to
+// order, apply or converge.
 const bootstrapSQL = `
 CREATE SCHEMA app;
 CREATE SCHEMA ref;
@@ -70,7 +70,8 @@ CREATE POLICY orders_owner ON app.orders USING (user_id = current_setting('app.u
 CREATE MATERIALIZED VIEW app.order_totals AS SELECT user_id, sum(amount) AS total FROM app.orders GROUP BY user_id;
 ALTER TABLE app.orders ADD CONSTRAINT orders_amount_cap CHECK (amount < 1000000) NOT VALID;
 COMMENT ON TABLE app.users IS 'Application users';
--- WP3: attributes that used to be dropped silently
+-- domains, composite types, partitions, storage parameters, trigger states,
+-- view options and comments
 CREATE DOMAIN app.email_addr AS text CHECK (VALUE LIKE '%@%');
 CREATE TYPE app.point2 AS (x integer, y integer);
 CREATE TABLE app.events (
@@ -103,7 +104,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE bs_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBL
 `
 
 // bootstrapFixture is bootstrapSQL for the PostgreSQL major the scratch
-// servers run (CI runs the suite on every supported major): before PG12 a
+// servers run (CI runs the suite on every supported major): before PostgreSQL 12 a
 // collation cannot be nondeterministic, so app.ci is a plain ICU collation
 // there and the rest of the schema is the same.
 func bootstrapFixture() string {
@@ -168,7 +169,10 @@ func TestExtractProjectRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build fixture: %v", err)
 	}
-	files := engine.ProjectFiles(to)
+	files, err := engine.ProjectFiles(to)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(files) < 10 {
 		t.Fatalf("expected many extracted files, got %d", len(files))
 	}

@@ -16,8 +16,8 @@ import (
 //	0  up to 0.9.6
 //	1  0.9.7: default privileges (ALTER DEFAULT PRIVILEGES)
 //
-// Attributes no comparison looks at without being asked (object owners, read
-// since 0.9.8, are compared only with a project owner set) need no level.
+// Attributes no comparison looks at without being asked (object owners are
+// compared only when a project owner is set) need no level.
 const Level = 1
 
 // LevelOfGenerator returns the level of a model recorded by generator ("pg-dac

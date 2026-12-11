@@ -9,8 +9,9 @@
 //! (`hasSecret: true`). The frontend only ever sees the file's version: it
 //! refers to a saved source as `profile:<id>`, and `resolve` puts the full
 //! string together here, in the Rust layer, just before a request goes to the
-//! daemon. Files written by older versions, with passwords in them, are moved
-//! to the credential store the first time they are read.
+//! daemon. A profile that holds its password in the file, in plain text, is
+//! sealed when the file is read: the password moves to the credential store
+//! and the file is rewritten without it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -94,17 +95,32 @@ fn with_file<T>(app: &AppHandle, f: impl FnOnce(&Path) -> Result<T, String>) -> 
 
 /// Load the saved profiles (empty list if the file does not exist yet).
 pub fn load(app: &AppHandle) -> Result<Vec<Profile>, String> {
-    with_file(app, |path| load_from(path, &Keyring))
+    with_file(app, |path| load_from(path, &Keyring)).map(for_frontend)
 }
 
 /// Add (or update) a profile and return the full updated list.
 pub fn add(app: &AppHandle, profile: Profile) -> Result<Vec<Profile>, String> {
-    with_file(app, |path| add_to(path, &Keyring, profile))
+    with_file(app, |path| add_to(path, &Keyring, profile)).map(for_frontend)
 }
 
 /// Remove a profile by id and return the full updated list.
 pub fn remove(app: &AppHandle, id: &str) -> Result<Vec<Profile>, String> {
-    with_file(app, |path| remove_from(path, &Keyring, id))
+    with_file(app, |path| remove_from(path, &Keyring, id)).map(for_frontend)
+}
+
+/// The list as the frontend receives it. A password that could not be sealed
+/// (no credential store) stays in the file for `resolve`, but never leaves
+/// this layer: the profile's value goes out without it, or empty when the
+/// password cannot be separated from the rest.
+fn for_frontend(mut list: Vec<Profile>) -> Vec<Profile> {
+    for p in list.iter_mut().filter(|p| p.kind == "db" && !p.has_secret) {
+        match dsn::split(&p.value) {
+            Ok(Split::NoPassword) => {}
+            Ok(Split::Stripped(rest)) => p.value = rest,
+            Err(_) => p.value.clear(),
+        }
+    }
+    list
 }
 
 /// The value a request carries to the daemon: a `profile:<id>` reference
@@ -323,8 +339,8 @@ mod tests {
         );
     }
 
-    /// A file from an older version, with passwords in it, is migrated on the
-    /// first read; sources without a password are left alone.
+    /// A file with passwords in it is sealed on the first read; sources
+    /// without a password are left alone.
     #[test]
     fn migrates_an_old_file() {
         let (_dir, path) = file();
@@ -368,6 +384,13 @@ mod tests {
         let list = load_from(&path, &Unavailable).unwrap();
         assert_eq!(list[0].value, "postgres://app:s3cret@dev/app");
         assert_eq!(fs::read(&path).unwrap(), original);
+        // The password stays in the file for resolve, never in what the
+        // frontend receives.
+        assert_eq!(for_frontend(list)[0].value, "postgres://app@dev/app");
+        assert_eq!(
+            for_frontend(vec![db("x", "Host=h;Password=s3cret")])[0].value,
+            ""
+        );
 
         let err = add_to(
             &path,

@@ -5,10 +5,10 @@ tauri-action writes latest.json with GitHub API asset links
 the API count against its limit for unauthenticated callers, 60 requests an
 hour per IP address, which a team behind one address can exhaust; the
 release's own download links (https://github.com/<repo>/releases/download/
-<tag>/<file>) have no such limit and are what earlier releases used. This
-rewrites every API link to the download link of the same asset, then checks
-the manifest: the version is the tag's, every expected platform is listed,
-each entry has a signature, and each link names an asset of this release.
+<tag>/<file>) have no such limit. This rewrites every API link to the
+download link of the same asset, then checks the manifest: the version is the
+tag's, every expected platform is listed, each entry has a signature, and each
+link names an asset of this release.
 
 Usage: python updater-manifest.py <release.json> <latest.json in> <latest.json out>
   release.json  the draft release as the GitHub API returns it (with assets)
@@ -18,7 +18,7 @@ import json
 import os
 import re
 import sys
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 # Every platform the release builds, under tauri-action's plain {os}-{arch} keys.
 EXPECTED = ["windows-x86_64", "darwin-aarch64", "linux-x86_64"]
@@ -27,8 +27,10 @@ EXPECTED = ["windows-x86_64", "darwin-aarch64", "linux-x86_64"]
 def main(release_path, manifest_in, manifest_out):
     repo = os.environ["GITHUB_REPOSITORY"]
     tag = os.environ["TAG"]
-    release = json.load(open(release_path, encoding="utf-8"))
-    manifest = json.load(open(manifest_in, encoding="utf-8"))
+    with open(release_path, encoding="utf-8") as f:
+        release = json.load(f)
+    with open(manifest_in, encoding="utf-8") as f:
+        manifest = json.load(f)
     assets = {a["id"]: a["name"] for a in release["assets"]}
     names = set(assets.values())
     api = re.compile(r"https://api\.github\.com/repos/" + re.escape(repo) + r"/releases/assets/(\d+)")
@@ -51,8 +53,8 @@ def main(release_path, manifest_in, manifest_out):
                 continue
             entry["url"] = download + quote(name)
         elif url.startswith(download):
-            name = url[len(download):]
-            if name not in names and quote(name) not in {quote(n) for n in names}:
+            name = unquote(url[len(download):])
+            if name not in names:
                 problems.append(f"{key}: {name} is not an asset of this release")
         else:
             problems.append(f"{key}: unexpected link {url}")

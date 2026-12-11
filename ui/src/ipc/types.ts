@@ -146,7 +146,7 @@ export interface CompareRequest {
 
 // Compare SSE payloads: "phase" narrates progress; "result" carries the
 // PlanDoc; then "canceled" | "error".
-export type CompareEventName = "phase" | "result" | "canceled" | "error";
+type CompareEventName = "phase" | "result" | "canceled" | "error";
 
 export interface CompareEvent {
   event: CompareEventName;
@@ -176,7 +176,7 @@ export interface UpdateProgress {
 
 // Publish SSE payloads: "start" (what will run), one "progress" per
 // statement or script, then "done" | "error".
-export type PublishEventName = "start" | "progress" | "done" | "error";
+type PublishEventName = "start" | "progress" | "done" | "error";
 
 export interface PublishEvent {
   event: PublishEventName;

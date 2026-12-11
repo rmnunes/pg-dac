@@ -221,3 +221,153 @@ func parentFill() string {
 	}
 	return `UPDATE app.parent SET upper_name = upper(name);`
 }
+
+// Objects come back under the roles that owned them in the exported database
+// (pg_restore's default); NoOwner keeps them under the importing role; an
+// owner that does not exist, or that will not hold CREATE on the schema it
+// owns objects in, is refused before anything is created.
+func TestImportRestoresOwners(t *testing.T) {
+	if testing.Short() {
+		t.Skip("needs embedded postgres")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	ctx, cleanup := devdb.WithShared(ctx)
+	defer cleanup()
+
+	acquire := func() *devdb.Scratch {
+		t.Helper()
+		l, err := devdb.Acquire(ctx, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Release() })
+		return l
+	}
+	connect := func(cs string) *pgx.Conn {
+		t.Helper()
+		c, err := pgx.Connect(ctx, cs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close(context.Background()) })
+		return c
+	}
+	src := acquire()
+	a := connect(src.ConnString)
+	if _, err := a.Exec(ctx, `
+DO $$BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='bo_owner') THEN CREATE ROLE bo_owner NOLOGIN; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='bo_other') THEN CREATE ROLE bo_other NOLOGIN; END IF;
+END$$;
+CREATE SCHEMA bo AUTHORIZATION bo_owner;
+GRANT CREATE, USAGE ON SCHEMA bo TO bo_other;
+CREATE TABLE bo.t(id serial PRIMARY KEY, v text);
+ALTER TABLE bo.t OWNER TO bo_owner;
+INSERT INTO bo.t(v) VALUES ('one');
+CREATE FUNCTION bo.f() RETURNS int LANGUAGE sql AS 'SELECT 1';
+ALTER FUNCTION bo.f() OWNER TO bo_other;
+CREATE VIEW bo.v AS SELECT id FROM bo.t;
+ALTER VIEW bo.v OWNER TO bo_other;
+CREATE TYPE bo.mood AS ENUM ('ok');
+ALTER TYPE bo.mood OWNER TO bo_other;`); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "owners.pgbac")
+	if _, _, err := pgbac.Export(ctx, src.ConnString, archive, pgbac.ExportOptions{Name: "o", Version: "1", Generator: "test", Schemas: []string{"bo"}}); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+
+	owners := func(c *pgx.Conn) string {
+		t.Helper()
+		var s string
+		if err := c.QueryRow(ctx, `SELECT string_agg(o, ' ' ORDER BY o) FROM (
+  SELECT 'schema=' || nspowner::regrole AS o FROM pg_namespace WHERE nspname = 'bo'
+  UNION ALL SELECT c.relname || '=' || c.relowner::regrole FROM pg_class c WHERE c.relnamespace = 'bo'::regnamespace AND c.relkind IN ('r', 'v', 'S')
+  UNION ALL SELECT p.proname || '=' || p.proowner::regrole FROM pg_proc p WHERE p.pronamespace = 'bo'::regnamespace
+  UNION ALL SELECT t.typname || '=' || t.typowner::regrole FROM pg_type t WHERE t.typnamespace = 'bo'::regnamespace AND t.typtype = 'e') x`).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	want := owners(a)
+	if want != "f=bo_other mood=bo_other schema=bo_owner t=bo_owner t_id_seq=bo_owner v=bo_other" {
+		t.Fatalf("fixture owners: %s", want)
+	}
+
+	// Restored by default; the serial's sequence follows its table.
+	dst := acquire()
+	rep, err := pgbac.Import(ctx, dst.ConnString, archive, pgbac.ImportOptions{Generator: "test"})
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	b := connect(dst.ConnString)
+	if got := owners(b); got != want {
+		t.Fatalf("owners after import:\n got %s\nwant %s", got, want)
+	}
+	if rep.Owners != 5 {
+		t.Errorf("owners restored: %d, want 5 (schema, table, view, function, type)", rep.Owners)
+	}
+	// A baseline is recorded once the owners are restored.
+	var hasBaseline bool
+	if err := b.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pgdac.baseline)`).Scan(&hasBaseline); err != nil || !hasBaseline {
+		t.Fatalf("baseline: %v %v", hasBaseline, err)
+	}
+
+	// NoOwner: everything under the importing role.
+	plain := acquire()
+	if _, err := pgbac.Import(ctx, plain.ConnString, archive, pgbac.ImportOptions{Generator: "test", NoOwner: true}); err != nil {
+		t.Fatalf("import --no-owner: %v", err)
+	}
+	c := connect(plain.ConnString)
+	var me string
+	if err := c.QueryRow(ctx, "SELECT current_user").Scan(&me); err != nil {
+		t.Fatal(err)
+	}
+	if got, w := owners(c), strings.NewReplacer("bo_owner", me, "bo_other", me).Replace(want); got != w {
+		t.Fatalf("owners after --no-owner:\n got %s\nwant %s", got, w)
+	}
+
+	// An owner without CREATE on the schema it owns objects in is refused
+	// before anything is created.
+	if _, err := a.Exec(ctx, `REVOKE CREATE ON SCHEMA bo FROM bo_other`); err != nil {
+		t.Fatal(err)
+	}
+	noCreate := filepath.Join(t.TempDir(), "nocreate.pgbac")
+	if _, _, err := pgbac.Export(ctx, src.ConnString, noCreate, pgbac.ExportOptions{Name: "o", Version: "1", Generator: "test", Schemas: []string{"bo"}}); err != nil {
+		t.Fatal(err)
+	}
+	refused := acquire()
+	_, err = pgbac.Import(ctx, refused.ConnString, noCreate, pgbac.ImportOptions{Generator: "test"})
+	if err == nil || !strings.Contains(err.Error(), `"bo_other" owns objects in schema "bo" but will not hold CREATE`) ||
+		!strings.Contains(err.Error(), "--no-owner") {
+		t.Fatalf("an owner without CREATE must be refused with directions: %v", err)
+	}
+	r := connect(refused.ConnString)
+	var n int
+	if err := r.QueryRow(ctx, `SELECT count(*) FROM pg_namespace WHERE nspname = 'bo'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("nothing may be created before the owners are checked: %d %v", n, err)
+	}
+
+	// A missing owner role is refused with directions; --no-owner still works.
+	if _, err := a.Exec(ctx, `GRANT CREATE ON SCHEMA bo TO bo_other;
+DO $$BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='bo_gone') THEN CREATE ROLE bo_gone NOLOGIN; END IF; END$$;
+ALTER FUNCTION bo.f() OWNER TO bo_gone;`); err != nil {
+		t.Fatal(err)
+	}
+	gone := filepath.Join(t.TempDir(), "gone.pgbac")
+	if _, _, err := pgbac.Export(ctx, src.ConnString, gone, pgbac.ExportOptions{Name: "o", Version: "1", Generator: "test", Schemas: []string{"bo"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Exec(ctx, `DROP SCHEMA bo CASCADE; DROP ROLE bo_gone`); err != nil {
+		t.Fatal(err)
+	}
+	missing := acquire()
+	if _, err := pgbac.Import(ctx, missing.ConnString, gone, pgbac.ImportOptions{Generator: "test"}); err == nil ||
+		!strings.Contains(err.Error(), `role(s) "bo_gone" that do not exist`) {
+		t.Fatalf("a missing owner must be refused: %v", err)
+	}
+	if _, err := pgbac.Import(ctx, missing.ConnString, gone, pgbac.ImportOptions{Generator: "test", NoOwner: true}); err != nil {
+		t.Fatalf("--no-owner must import without the missing role: %v", err)
+	}
+}

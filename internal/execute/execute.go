@@ -1,9 +1,8 @@
-// Package execute applies generated statements to a database. This M2 version is
-// deliberately minimal — it runs statements sequentially in autocommit, which is
-// exactly what plan validation and scratch-database materialization need
-// (per-statement autocommit also lets CONCURRENTLY statements run, since they
-// cannot be inside a transaction block). Milestone 3 adds lock_timeout, retry
-// with backoff, and transaction batching for production publishes.
+// Package execute applies generated statements to a database. Plan validation
+// and scratch builds run statements one by one in autocommit, which also lets
+// CONCURRENTLY statements run (they cannot be inside a transaction block). A
+// publish adds lock_timeout with jittered retries, optional transaction
+// batching and the deployment journal's marks (ApplyStream).
 package execute
 
 import (
@@ -100,10 +99,11 @@ func DefaultOptions() Options {
 // progress to a GUI; pass nil to disable.
 type Progress func(index, total int, s sqlgen.Statement)
 
-// Apply runs statements against conn with lock-safety. Each statement runs in its
-// own autocommit command, so CONCURRENTLY statements are never inside a
-// transaction and a statement that fails to take its lock can be safely retried
-// (it never committed). It returns the number of statements successfully applied;
+// Apply runs statements against conn with lock-safety. Unless
+// opts.SingleTransaction batches them, each statement commits on its own, so
+// CONCURRENTLY statements are never inside a transaction block and a statement
+// that fails to take its lock can be safely retried (it never committed). It
+// returns the number of statements successfully applied;
 // on failure the migration is left partially applied and can be resumed by
 // recomputing the diff from the new current state and publishing again.
 func Apply(ctx context.Context, conn Execer, stmts []sqlgen.Statement, opts Options) (int, error) {
@@ -133,19 +133,30 @@ func ApplyStream(ctx context.Context, conn Execer, stmts []sqlgen.Statement, opt
 		if onStmt != nil {
 			onStmt(i+1, len(stmts), s)
 		}
-		if err := runStep(ctx, conn, stmts, i, opts); err != nil {
-			var jerr *JournalError
-			if errors.As(err, &jerr) {
-				if jerr.Committed {
-					applied++
-				}
-				return applied, err
-			}
-			return applied, statementError("statement failed", s.SQL, err)
+		n, err := applyStep(ctx, conn, stmts, i, opts)
+		applied += n
+		if err != nil {
+			return applied, err
 		}
-		applied++
 	}
 	return applied, nil
+}
+
+// applyStep runs stmts[i] on its own (runStep) and returns how many statements
+// committed: 1, or 0 when it failed before its statement committed.
+func applyStep(ctx context.Context, conn Execer, stmts []sqlgen.Statement, i int, opts Options) (int, error) {
+	err := runStep(ctx, conn, stmts, i, opts)
+	if err == nil {
+		return 1, nil
+	}
+	var jerr *JournalError
+	if errors.As(err, &jerr) {
+		if jerr.Committed {
+			return 1, err
+		}
+		return 0, err
+	}
+	return 0, statementError("statement failed", stmts[i].SQL, err)
 }
 
 // runStep runs stmts[i] on its own, with its journal mark when a journal is
@@ -195,10 +206,8 @@ func runMarked(ctx context.Context, conn Execer, sql, mark string, opts Options)
 		if !isLockTimeout(err) || attempt >= opts.MaxRetries {
 			return err
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(backoff(opts, attempt)):
+		if err := wait(ctx, opts, attempt); err != nil {
+			return err
 		}
 	}
 }
@@ -238,17 +247,11 @@ func applyBatched(ctx context.Context, conn Execer, stmts []sqlgen.Statement, op
 			if onStmt != nil {
 				onStmt(i+1, len(stmts), stmts[i])
 			}
-			if err := runStep(ctx, conn, stmts, i, opts); err != nil {
-				var jerr *JournalError
-				if errors.As(err, &jerr) {
-					if jerr.Committed {
-						applied++
-					}
-					return applied, err
-				}
-				return applied, statementError("statement failed", stmts[i].SQL, err)
+			n, err := applyStep(ctx, conn, stmts, i, opts)
+			applied += n
+			if err != nil {
+				return applied, err
 			}
-			applied++
 			i++
 			continue
 		}
@@ -299,10 +302,8 @@ func runBatch(ctx context.Context, conn Execer, stmts []sqlgen.Statement, from, 
 		if !isLockTimeout(failed) || attempt >= opts.MaxRetries {
 			return statementError("statement failed (transaction rolled back, nothing from this batch applied)", stmts[failedAt].SQL, failed)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(backoff(opts, attempt)):
+		if err := wait(ctx, opts, attempt); err != nil {
+			return err
 		}
 	}
 }
@@ -316,10 +317,8 @@ func runWithRetry(ctx context.Context, conn Execer, sql string, opts Options) er
 		if !isLockTimeout(err) || attempt >= opts.MaxRetries {
 			return err
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(backoff(opts, attempt)):
+		if err := wait(ctx, opts, attempt); err != nil {
+			return err
 		}
 	}
 }
@@ -332,6 +331,17 @@ func isLockTimeout(err error) bool {
 		return pgErr.Code == "55P03"
 	}
 	return false
+}
+
+// wait sleeps the backoff before retry attempt+1, or returns ctx's error
+// when it ends first.
+func wait(ctx context.Context, opts Options, attempt int) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(backoff(opts, attempt)):
+		return nil
+	}
 }
 
 func backoff(opts Options, attempt int) time.Duration {

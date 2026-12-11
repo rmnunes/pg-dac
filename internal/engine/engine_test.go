@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -81,7 +82,7 @@ func TestCompare_DependencyOrdering(t *testing.T) {
 	createUsers := indexOf(t, script, `CREATE TABLE "app"."users"`)
 	createOrders := indexOf(t, script, `CREATE TABLE "app"."orders"`)
 	addFK := indexOf(t, script, "FOREIGN KEY")
-	createIndex := indexOf(t, script, `"orders_user_id_idx"`)
+	indexOf(t, script, `"orders_user_id_idx"`)
 	createView := indexOf(t, script, `CREATE OR REPLACE VIEW "app"."active_users"`)
 
 	// schema before its objects
@@ -104,7 +105,6 @@ func TestCompare_DependencyOrdering(t *testing.T) {
 	if !strings.Contains(script, "CREATE INDEX CONCURRENTLY") {
 		t.Errorf("online index build should be CONCURRENTLY:\n%s", script)
 	}
-	_ = createIndex
 	// view comes after the table it depends on
 	if !(createUsers < createView) {
 		t.Errorf("view (%d) must come after users (%d)", createView, createUsers)
@@ -223,7 +223,7 @@ func TestPlanDoc_StructureAndIncludeExclude(t *testing.T) {
 
 	// orders depends on users (foreign key) — drives the GUI's include/exclude gating.
 	orders := byID[ordersID]
-	if !containsStr(orders.DependsOn, usersID) {
+	if !slices.Contains(orders.DependsOn, usersID) {
 		t.Errorf("orders should depend on users; got %v", orders.DependsOn)
 	}
 
@@ -243,15 +243,6 @@ func TestPlanDoc_StructureAndIncludeExclude(t *testing.T) {
 			t.Errorf("users should have been excluded from the plan")
 		}
 	}
-}
-
-func containsStr(ss []string, want string) bool {
-	for _, s := range ss {
-		if s == want {
-			return true
-		}
-	}
-	return false
 }
 
 func keysOf(cs []ObjectChange) []string {

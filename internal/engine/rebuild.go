@@ -20,10 +20,10 @@ import (
 //
 // It runs before filterDrops, which would otherwise discard the information.
 func applyRebuildPolicy(cs *diff.ChangeSet, opts Options) *diff.ChangeSet {
-	rebuilt := map[string]int{} // table key -> index of its rebuild create op
-	for i, op := range cs.Ops {
+	rebuilt := map[string]bool{} // keys of the tables the change set rebuilds
+	for _, op := range cs.Ops {
 		if op.Type == diff.OpCreateTable && op.Rebuild {
-			rebuilt[op.Owner.Key()] = i
+			rebuilt[op.Owner.Key()] = true
 		}
 	}
 	if len(rebuilt) == 0 {
@@ -49,7 +49,7 @@ func applyRebuildPolicy(cs *diff.ChangeSet, opts Options) *diff.ChangeSet {
 	for _, op := range cs.Ops {
 		switch op.Type {
 		case diff.OpDropColumn, diff.OpDropConstraint, diff.OpDropIndex, diff.OpDropTrigger, diff.OpDropPolicy:
-			if _, ok := rebuilt[op.Owner.Key()]; !ok {
+			if !rebuilt[op.Owner.Key()] {
 				break
 			}
 			if dropAllowed(op, opts) {
@@ -78,7 +78,7 @@ func applyRebuildPolicy(cs *diff.ChangeSet, opts Options) *diff.ChangeSet {
 			// carried across the swap with its column.
 			if op.Sequence != nil && op.Sequence.OwnedBy != nil {
 				tbl := model.ObjRef{Kind: model.KindTable, Schema: op.Sequence.OwnedBy.Schema, Name: op.Sequence.OwnedBy.Table}
-				if _, ok := rebuilt[tbl.Key()]; ok && !dropAllowed(op, opts) {
+				if rebuilt[tbl.Key()] && !dropAllowed(op, opts) {
 					keepFor(tbl.Key()).seqs = append(keepFor(tbl.Key()).seqs, op.Sequence)
 					continue
 				}
@@ -87,7 +87,7 @@ func applyRebuildPolicy(cs *diff.ChangeSet, opts Options) *diff.ChangeSet {
 		out.Ops = append(out.Ops, op)
 	}
 
-	// Fold the carry-overs into the rebuild ops (indexes shifted: re-locate).
+	// Fold the kept columns and sequences into the rebuild ops.
 	for i := range out.Ops {
 		op := &out.Ops[i]
 		if op.Type != diff.OpCreateTable || !op.Rebuild {

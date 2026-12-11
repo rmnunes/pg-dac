@@ -29,11 +29,7 @@ const rebuildSuffix = "__pgdac_rebuild"
 // appends such columns to op.Table beforehand when the drop policy keeps them.
 func renderRebuildTable(op diff.Op) []Statement {
 	t, prev := op.Table, op.PrevTable
-	tmpName := t.Name + rebuildSuffix
-	if len(tmpName) > 63 {
-		tmpName = tmpName[:63]
-	}
-	tmp := model.QualifiedName(t.Schema, tmpName)
+	tmp := model.QualifiedName(t.Schema, model.TruncateIdent(t.Name, model.MaxIdentLen-len(rebuildSuffix))+rebuildSuffix)
 	final := t.QualifiedName()
 
 	keyword := "TABLE"
@@ -104,10 +100,7 @@ func renderRebuildTable(op diff.Op) []Statement {
 			continue
 		}
 		seq := identitySequenceExpr(t, c.Name)
-		conventional := t.Name + "_" + c.Name + "_seq"
-		if len(conventional) > 63 {
-			conventional = conventional[:63]
-		}
+		conventional := model.ObjectName(t.Name, c.Name, "seq")
 		// The identity sequence was named after the temporary table; give it the
 		// name PostgreSQL would have chosen, unless that name is taken.
 		b.WriteString("    BEGIN\n        EXECUTE format('ALTER SEQUENCE %s RENAME TO %I', " + seq + "::text, " + model.QuoteLiteral(conventional) + ");\n" +

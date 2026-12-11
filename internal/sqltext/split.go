@@ -1,5 +1,7 @@
 package sqltext
 
+import "strings"
+
 // Span is the byte range [Start, End) of one statement inside a script,
 // including the comments and whitespace that lead into it and the semicolon
 // that ends it (when there is one). Code is where the statement's own text
@@ -58,7 +60,7 @@ func Spans(sql string) []Span {
 			i++
 		}
 	}
-	if hasCode(sql[start:]) {
+	if HasCode(sql[start:]) {
 		if code < 0 {
 			code = start
 		}
@@ -82,13 +84,10 @@ func HasCode(s string) bool {
 	return Normalize(s, true) != ""
 }
 
-func hasCode(s string) bool { return HasCode(s) }
-
+// indexFrom is strings.Index over s[from:], as an index into s.
 func indexFrom(s, sub string, from int) int {
-	for i := from; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
+	if k := strings.Index(s[from:], sub); k >= 0 {
+		return from + k
 	}
 	return -1
 }

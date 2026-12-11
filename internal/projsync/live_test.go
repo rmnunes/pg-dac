@@ -76,7 +76,11 @@ COMMENT ON TABLE app.t IS 'the t table';`)
 	// Extract into a project (what `extract --to-project` writes).
 	before := canonical()
 	dir := t.TempDir()
-	for _, f := range engine.ProjectFiles(before) {
+	files, err := engine.ProjectFiles(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
 		p := filepath.Join(dir, filepath.FromSlash(f.Path))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)

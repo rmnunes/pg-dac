@@ -312,37 +312,22 @@ func diffTables(cs *ChangeSet, fromDB, toDB *model.Database, from, to *model.Sch
 	toT := indexTables(to)
 	for _, t := range tablesOf(to) {
 		prev, ok := fromT[t.Name]
-		if ok && t.PartitionOf != nil && prev.PartitionOf != nil && *prev.PartitionOf != *t.PartitionOf {
-			// A partition's parent or bound cannot be altered: recreate it. Its
-			// rows are lost, so this is gated like any other drop.
-			reason := "partition parent/bound changed (" + prev.PartitionOf.Bound + " → " + t.PartitionOf.Bound + "); a partition cannot be re-bound in place"
-			cs.add(Op{Type: OpDropTable, Owner: t.Ref(), Table: prev, Reason: reason})
-			ok = false
-		}
 		if !ok {
-			// New table: emit the table (columns only) plus its constraints and
-			// indexes as separate ops so the planner can order FKs after all
-			// referenced tables exist.
 			cs.add(Op{Type: OpCreateTable, Owner: t.Ref(), Table: t})
-			emitColumnAttrs(cs, t, nil)
-			for _, con := range t.Constraints {
-				cs.add(Op{Type: OpAddConstraint, Owner: t.Ref(), Sub: con.Name, Table: t, Constraint: con})
-			}
-			for _, idx := range t.Indexes {
-				cs.add(Op{Type: OpCreateIndex, Owner: t.Ref(), Sub: idx.Name, Table: t, Index: idx})
-			}
-			if t.RLSEnabled {
-				cs.add(Op{Type: OpEnableRLS, Owner: t.Ref(), Table: t})
-			}
-			for _, tr := range t.Triggers {
-				emitTrigger(cs, t.Ref(), t, tr)
-			}
-			for _, pol := range t.Policies {
-				cs.add(Op{Type: OpCreatePolicy, Owner: t.Ref(), Sub: pol.Name, Table: t, Policy: pol})
-			}
+			emitTableParts(cs, t)
 			continue
 		}
-		if order := columnOrderMismatch(prev, t); order != "" {
+		// A table that joins or leaves a partitioned table, or moves to
+		// another bound, is detached and/or attached; the rest is compared
+		// between the table as the detach leaves it and as the attach needs it.
+		detachedPrev, attachable, planned := repartition(cs, toDB, prev, t)
+		if !planned {
+			continue
+		}
+		prev, t = detachedPrev, attachable
+		// A partition's columns are its parent's (attaching takes them in
+		// whatever order the table has them).
+		if order := columnOrderMismatch(prev, t); order != "" && t.PartitionOf == nil {
 			switch opts.ColumnOrder {
 			case ColumnOrderIgnore:
 			case ColumnOrderRebuild:
@@ -393,29 +378,42 @@ func orNone(s string) string {
 	return s
 }
 
-// emitColumnAttrs emits the storage/compression/statistics ops for columns of a
-// (new) table whose attributes differ from the type defaults; prev is nil for a
-// new table, else the previous column set for attribute diffs.
-func emitColumnAttrs(cs *ChangeSet, t *model.Table, prev map[string]*model.Column) {
+// emitTableParts emits what a table created by this migration holds besides
+// its columns: column attributes, constraints, indexes, row-level security,
+// triggers and policies. Each is its own op so the planner can, for instance,
+// order a foreign key after every table it references exists.
+func emitTableParts(cs *ChangeSet, t *model.Table) {
 	for _, c := range t.Columns {
-		var p *model.Column
-		if prev != nil {
-			p = prev[c.Name]
-		}
-		pStorage, pComp := "", ""
-		var pStats *int
-		if p != nil {
-			pStorage, pComp, pStats = p.Storage, p.Compression, p.StatsTarget
-		}
-		if pStorage != c.Storage {
-			cs.add(Op{Type: OpSetColumnStorage, Owner: t.Ref(), Sub: c.Name, Table: t, Column: c, PrevColumn: p})
-		}
-		if pComp != c.Compression {
-			cs.add(Op{Type: OpSetColumnCompression, Owner: t.Ref(), Sub: c.Name, Table: t, Column: c, PrevColumn: p})
-		}
-		if !sameStats(pStats, c.StatsTarget) {
-			cs.add(Op{Type: OpSetColumnStats, Owner: t.Ref(), Sub: c.Name, Table: t, Column: c, PrevColumn: p})
-		}
+		emitNewColumnAttrs(cs, t, c)
+	}
+	for _, con := range t.Constraints {
+		cs.add(Op{Type: OpAddConstraint, Owner: t.Ref(), Sub: con.Name, Table: t, Constraint: con})
+	}
+	for _, idx := range t.Indexes {
+		cs.add(Op{Type: OpCreateIndex, Owner: t.Ref(), Sub: idx.Name, Table: t, Index: idx})
+	}
+	if t.RLSEnabled {
+		cs.add(Op{Type: OpEnableRLS, Owner: t.Ref(), Table: t})
+	}
+	for _, tr := range t.Triggers {
+		emitTrigger(cs, t.Ref(), t, tr)
+	}
+	for _, pol := range t.Policies {
+		cs.add(Op{Type: OpCreatePolicy, Owner: t.Ref(), Sub: pol.Name, Table: t, Policy: pol})
+	}
+}
+
+// emitNewColumnAttrs emits the storage, compression and statistics settings
+// of a column being created that differ from its type's defaults.
+func emitNewColumnAttrs(cs *ChangeSet, t *model.Table, c *model.Column) {
+	if c.Storage != "" {
+		cs.add(Op{Type: OpSetColumnStorage, Owner: t.Ref(), Sub: c.Name, Table: t, Column: c})
+	}
+	if c.Compression != "" {
+		cs.add(Op{Type: OpSetColumnCompression, Owner: t.Ref(), Sub: c.Name, Table: t, Column: c})
+	}
+	if c.StatsTarget != nil {
+		cs.add(Op{Type: OpSetColumnStats, Owner: t.Ref(), Sub: c.Name, Table: t, Column: c})
 	}
 }
 
@@ -433,15 +431,7 @@ func diffTableColumns(cs *ChangeSet, fromDB, toDB *model.Database, from, to *mod
 		prev, ok := fromC[c.Name]
 		if !ok {
 			cs.add(Op{Type: OpAddColumn, Owner: to.Ref(), Sub: c.Name, Table: to, Column: c})
-			if c.Storage != "" {
-				cs.add(Op{Type: OpSetColumnStorage, Owner: to.Ref(), Sub: c.Name, Table: to, Column: c})
-			}
-			if c.Compression != "" {
-				cs.add(Op{Type: OpSetColumnCompression, Owner: to.Ref(), Sub: c.Name, Table: to, Column: c})
-			}
-			if c.StatsTarget != nil {
-				cs.add(Op{Type: OpSetColumnStats, Owner: to.Ref(), Sub: c.Name, Table: to, Column: c})
-			}
+			emitNewColumnAttrs(cs, to, c)
 			continue
 		}
 		diffColumn(cs, fromDB, toDB, to, prev, c)

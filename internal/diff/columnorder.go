@@ -86,14 +86,12 @@ func misplaced(declared, reachable []string) []string {
 	return out
 }
 
-// rebuildBlocker returns why a table cannot be rebuilt ("" when it can):
-// partitioned tables and partitions carry structure a copy cannot reproduce.
+// rebuildBlocker returns why a table cannot be rebuilt ("" when it can): a
+// partitioned table carries structure a copy cannot reproduce. Partitions
+// never get here: their column order is not compared (see diffTables).
 func rebuildBlocker(prev, cur *model.Table) string {
-	switch {
-	case cur.PartitionKey != "" || prev.PartitionKey != "":
+	if cur.PartitionKey != "" || prev.PartitionKey != "" {
 		return "a partitioned table cannot be rebuilt to change its column order"
-	case cur.PartitionOf != nil || prev.PartitionOf != nil:
-		return "a partition inherits its columns from its parent and cannot be rebuilt on its own"
 	}
 	return ""
 }
@@ -110,22 +108,7 @@ func emitRebuild(cs *ChangeSet, toDB *model.Database, prev, cur *model.Table, or
 	cs.add(Op{Type: OpDropTable, Owner: cur.Ref(), Table: prev, Reason: reason, Rebuild: true})
 	cs.add(Op{Type: OpCreateTable, Owner: cur.Ref(), Table: cur, PrevTable: prev, Reason: reason, Rebuild: true,
 		OwnedSequences: ownedSequences(toDB, cur)})
-	emitColumnAttrs(cs, cur, nil)
-	for _, con := range cur.Constraints {
-		cs.add(Op{Type: OpAddConstraint, Owner: cur.Ref(), Sub: con.Name, Table: cur, Constraint: con})
-	}
-	for _, idx := range cur.Indexes {
-		cs.add(Op{Type: OpCreateIndex, Owner: cur.Ref(), Sub: idx.Name, Table: cur, Index: idx})
-	}
-	if cur.RLSEnabled {
-		cs.add(Op{Type: OpEnableRLS, Owner: cur.Ref(), Table: cur})
-	}
-	for _, tr := range cur.Triggers {
-		emitTrigger(cs, cur.Ref(), cur, tr)
-	}
-	for _, pol := range cur.Policies {
-		cs.add(Op{Type: OpCreatePolicy, Owner: cur.Ref(), Sub: pol.Name, Table: cur, Policy: pol})
-	}
+	emitTableParts(cs, cur)
 
 	// What the target has and the source does not: drops for the policy to judge.
 	curCols := indexColumns(cur)

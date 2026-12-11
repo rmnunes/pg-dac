@@ -28,7 +28,7 @@ func newHistoryCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			if !source.IsConnString(from) {
-				return fmt.Errorf("--from must be a database connection string (got %q)", from)
+				return fmt.Errorf("--from must be a database connection string (got %q)", dbconn.Redact(from))
 			}
 			conn, err := dbconn.Connect(ctx, from)
 			if err != nil {
@@ -99,7 +99,6 @@ type historyBaseline struct {
 func historyOf(deps []*journal.Deployment, bls []*drift.Baseline) []historyEntry {
 	var out []historyEntry
 	for _, d := range deps {
-		status := d.Status
 		detail := fmt.Sprintf("%s; %d of %d step(s); %s as %s", d.Source, d.Done, d.Total, d.Generator, d.Deployer)
 		if d.BaseBaselineID != 0 {
 			detail += fmt.Sprintf("; from baseline #%d", d.BaseBaselineID)
@@ -110,9 +109,8 @@ func historyOf(deps []*journal.Deployment, bls []*drift.Baseline) []historyEntry
 		if d.Error != "" {
 			detail += "; error: " + firstLineOf(d.Error)
 		}
-		out = append(out, historyEntry{At: d.StartedAt, What: fmt.Sprintf("publish #%d", d.ID), Status: status, Detail: detail,
-			Deployment: &deploymentJSON{ID: d.ID, StartedAt: d.StartedAt.Format(time.RFC3339), Status: d.Status, Source: d.Source,
-				Generator: d.Generator, Deployer: d.Deployer, Done: d.Done, Total: d.Total, Error: d.Error}})
+		out = append(out, historyEntry{At: d.StartedAt, What: fmt.Sprintf("publish #%d", d.ID), Status: d.Status, Detail: detail,
+			Deployment: deploymentJSONOf(d)})
 	}
 	for _, b := range bls {
 		detail := fmt.Sprintf("%s; %s; %s", b.Source, b.Generator, b.SHA256[:12])

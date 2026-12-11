@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// The format-3 signature covers the whole manifest: tampering with the name,
+// The signature covers the whole manifest: tampering with the name,
 // version or target major must break it even though every part hash still
 // matches.
 func TestSignatureCoversManifestMetadata(t *testing.T) {

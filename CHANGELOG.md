@@ -1,8 +1,73 @@
 # Changelog
 
 All notable changes to pg-dac. The format follows Keep a Changelog; versions follow SemVer.
-`0.9.0` is the release candidate for production rollout; `1.0.0` is cut after the first
-production pilot completes without a correctness change.
+pg-dac ships 0.9.x releases until the first production pilot completes without a correctness
+change; then `1.0.0` is cut.
+
+## 0.9.10 — 2026-12-11
+
+### Fixed
+- **Tables that join or leave a partitioned table.** A table both sides have whose partition
+  membership differed was mishandled:
+  - **Joining:** a table that becomes a partition was compared as if all its columns were
+    dropped, because a partition's columns belong to its parent.
+  - **Leaving:** a partition that becomes a table got ADD COLUMN for columns it already had.
+  - **New bound:** a partition with a new bound was dropped and recreated, losing its rows.
+
+  These are now planned as `ATTACH PARTITION` and `DETACH PARTITION`, and the rows stay:
+  - **Before an attach**, the table is given the parent's columns, NOT NULLs and CHECK
+    constraints. Keys and indexes the parent has an equivalent of are kept for the attach to
+    adopt.
+  - **A detach** is planned from what the partition holds through its parent, read from the
+    target's catalog under the names the detach leaves behind. Without a live target it is
+    reported, not guessed.
+  - **A new bound or a new parent** is a detach followed by an attach.
+- **A function that gains OUT parameters but keeps a `record` result** was replaced with
+  `CREATE OR REPLACE`, which PostgreSQL refuses. It is dropped and created, with its dependents.
+- **Names pg-dac generates could be invalid.** A staging constraint, a rebuild's temporary table
+  or a rebuilt identity sequence whose name passed 63 bytes was cut in the middle of a multibyte
+  character, which PostgreSQL rejects. A table name of 63 bytes even gave the rebuild's temporary
+  table the table's own name. Names are now cut on character boundaries, the rebuild keeps its
+  suffix, and the identity sequence gets the name PostgreSQL itself would choose.
+- **Scratch databases were left behind on PostgreSQL 11 and 12.** They were dropped with
+  `DROP DATABASE … WITH (FORCE)`, which those versions lack, and the error was ignored, so the
+  desktop app's background server collected them. Their sessions are now ended first and the
+  database dropped plainly.
+- **A project file ending in an unterminated quoted identifier** (`CREATE TABLE "`) crashed
+  pg-dac while it updated the project from a database.
+- **An artifact whose embedded `pgdac.yaml` or refactorlog cannot be read** was used without
+  them: its renames became drops and creates. It is now refused, naming the broken part.
+- **`import` hid a failed canonicalization** of the target and planned from its raw catalog
+  silently. It now says so, as `export` does.
+- **A connection string's password could appear in an error message.** A spec pg-dac did not
+  recognize as a connection string — an upper-case `POSTGRES://` scheme, a .NET-style
+  `Host=…;Password=…` string — was echoed as typed by `drift`, `history`, `publish` and the
+  daemon. Such a spec is now never shown.
+- **The desktop app sent a saved password to its frontend** when no OS credential store was
+  available and the password therefore stayed in `profiles.json`. The profile list now leaves it
+  out; the saved source still connects.
+- **The desktop app could publish without its deploy scripts.** When the source's deploy plan
+  could not be read (a missing pre- or post-deploy file, an unreadable refactorlog), the daemon
+  went on without it. The compare, script and publish now fail with the reason.
+- **`extract --to-project` could write an empty project**, and updating a project could plan
+  from nothing, when rendering the project files failed: the error was dropped. It is reported.
+- **`lint --fail-on` accepted any value.** A misspelled level (`warn`) never failed, so a CI gate
+  built on it could not trip. An unknown level is now an error; `info` is documented.
+
+### Changed
+- **`import` restores the archive's owners.** Objects were created as, and owned by, the importing
+  role. Each object is now given back to the role that owned it in the exported database, as
+  `pg_restore` does; `--no-owner` keeps the old behaviour. Before anything is created, the import
+  checks that each owner exists, that the importing role can act as it, and that it will hold
+  CREATE on the schemas it owns objects in. Each problem names the GRANT that fixes it.
+- **Artifacts from older pg-dac formats no longer open.** A `.pgdac` or `.pgbac` whose format is
+  not 4 (written by pg-dac before 0.9.0) is refused with directions to rebuild it with
+  `pg-dac build`, `extract` or `export`. Baselines recorded on databases by any 0.9.x release are
+  still read, so upgrading is not drift.
+- **Release builds use `tauri-action` v1.** The updater manifest (`latest.json`) is checked before
+  the draft is published: the version, the three platforms, their signatures and that each link
+  names an asset of the release. Its links point at the release downloads, not the GitHub API,
+  so updates are not subject to the API's rate limit.
 
 ## 0.9.9 — 2026-12-07
 
@@ -221,7 +286,7 @@ production pilot completes without a correctness change.
   both archive kinds.
 - Daemon warnings carry the side they concern (Target / Source / Plan); GUI options for every
   comparison setting and publish control.
-- **GUI redesign, SSDT-faithful** (WP8, after the UX evaluation in `ui/UX-REVIEW.md`): toolbar
+- **GUI redesign, SSDT-faithful** (after a UX evaluation): toolbar
   with `Ctrl+Enter` compare, Source/Target dropdowns holding the saved sources, an Options dialog
   (Comparison / Deployment tabs), the change list grouped by action with tri-state group
   checkboxes, filter and full keyboard navigation, a Risks tab and publish acknowledgements that

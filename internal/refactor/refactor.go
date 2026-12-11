@@ -409,14 +409,14 @@ func Statements(renames []Rename) []sqlgen.Statement {
 			out = append(out, s)
 		}
 	}
-	for _, sql := range RecordSQL(renames) {
+	for _, sql := range recordSQL(renames) {
 		out = append(out, sqlgen.Statement{SQL: sql, Transactional: true})
 	}
 	return out
 }
 
-// RecordSQL returns the statements that mark renames as applied in the target.
-func RecordSQL(renames []Rename) []string {
+// recordSQL returns the statements that mark renames as applied in the target.
+func recordSQL(renames []Rename) []string {
 	if len(renames) == 0 {
 		return nil
 	}

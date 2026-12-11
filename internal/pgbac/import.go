@@ -24,7 +24,11 @@ type ImportOptions struct {
 	TrustedKeys []string
 	// NoBaseline skips recording the imported schema as the drift baseline.
 	NoBaseline bool
-	Generator  string
+	// NoOwner keeps every object under the importing role instead of giving
+	// it back to the role that owned it in the exported database
+	// (pg_restore --no-owner).
+	NoOwner   bool
+	Generator string
 	// Progress, when set, narrates each phase and table.
 	Progress func(msg string)
 }
@@ -34,7 +38,9 @@ type Report struct {
 	Tables     int
 	Rows       int64
 	Statements int
-	Warnings   []string
+	// Owners counts the objects given back to their archived owner.
+	Owners   int
+	Warnings []string
 }
 
 // Import recreates the archive's schema and data in the EMPTY database at
@@ -42,8 +48,9 @@ type Report struct {
 // objects first, then every table's rows with no keys, indexes or triggers in
 // the way, then sequence positions, then keys, indexes, triggers, policies and
 // materialized-view contents. Data parts are verified against the manifest
-// before they are loaded. The resulting schema is recorded as the target's
-// drift baseline.
+// before they are loaded. Each object is then given back to the role that
+// owned it in the exported database, unless NoOwner. The resulting schema is
+// recorded as the target's drift baseline.
 func Import(ctx context.Context, connString, archivePath string, opts ImportOptions) (*Report, error) {
 	o, err := Open(archivePath)
 	if err != nil {
@@ -81,8 +88,25 @@ func Import(ctx context.Context, connString, archivePath string, opts ImportOpti
 	if n := occupied(raw, o.Model); n > 0 {
 		return nil, fmt.Errorf("the target database is not empty: it already holds %d object(s) in the schemas the archive carries; import needs a fresh database (use publish to migrate an existing one)", n)
 	}
+	var owned []model.OwnedObject
+	if !opts.NoOwner {
+		superusers, err := superuserRoles(ctx, conn)
+		if err != nil {
+			return nil, err
+		}
+		owned = archivedOwners(o.Model, superusers)
+		problems, err := ownerProblems(ctx, conn, o.Model, raw, owned)
+		if err != nil {
+			return nil, err
+		}
+		if len(problems) > 0 {
+			return nil, fmt.Errorf("the archive's owners cannot be restored:\n  - %s", strings.Join(problems, "\n  - "))
+		}
+	}
 	target, err := build.Canonicalize(ctx, raw, build.Options{TargetMajor: o.Model.MajorVersion()})
 	if err != nil {
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("could not canonicalize the target's schema through a scratch PostgreSQL (%v); "+
+			"planning against its raw catalog text", err))
 		target = raw
 	}
 
@@ -157,6 +181,22 @@ func Import(ctx context.Context, connString, archivePath string, opts ImportOpti
 	say("creating %d post-data statement(s) (keys, indexes, triggers, policies)", len(post))
 	if err := execute.ApplyStatements(ctx, conn, post); err != nil {
 		return nil, fmt.Errorf("post-data: %w", err)
+	}
+
+	if len(owned) > 0 {
+		imported, err := introspect.Introspect(ctx, conn, introspect.Options{})
+		if err != nil {
+			return nil, err
+		}
+		if stmts := ownerStatements(owned, imported); len(stmts) > 0 {
+			say("%s", ownerSummary(len(stmts)))
+			for _, sql := range stmts {
+				if _, err := conn.Exec(ctx, sql); err != nil {
+					return nil, fmt.Errorf("restore owner: %s: %w", sql, err)
+				}
+			}
+			rep.Owners = len(stmts)
+		}
 	}
 
 	if !opts.NoBaseline {

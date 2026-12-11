@@ -3,6 +3,7 @@ package engine
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -41,11 +42,11 @@ type ProjectFile struct {
 // form a comparison expects. File paths are deterministic; names that would
 // collide on a case-insensitive file system or after sanitizing get a short
 // hash suffix.
-func ProjectFiles(db *model.Database) []ProjectFile {
+func ProjectFiles(db *model.Database) ([]ProjectFile, error) {
 	baseline := &model.Database{TargetVersion: db.TargetVersion, Schemas: []*model.Schema{{Name: "public"}}}
 	res, err := Compare(baseline, db, Options{Online: false})
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("render the project files: %w", err)
 	}
 	byOwner := map[string]*ProjectFile{}
 	var order []string
@@ -76,7 +77,7 @@ func ProjectFiles(db *model.Database) []ProjectFile {
 	}
 	disambiguate(out)
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
-	return out
+	return out, nil
 }
 
 // routineKind reports "procedure" for a routine op, else "".

@@ -11,16 +11,15 @@ import (
 )
 
 // Non-ASCII text in definitions, comments and identifiers must come out of a
-// build exactly as it was authored, on every platform. On Windows the scratch
-// cluster used to be WIN1252: with PGCLIENTENCODING=UTF8 an arrow failed the
-// build, and without it non-ASCII text only survived because neither side
-// converted the bytes.
+// build exactly as it was authored, on every platform: the scratch cluster is
+// UTF8 whatever the host's locale (a WIN1252 cluster on Windows turns these
+// characters into conversion errors).
 func TestFromSQLKeepsNonASCIIText(t *testing.T) {
 	if testing.Short() {
 		t.Skip("needs embedded postgres")
 	}
 	// What a Windows user sets so psql sends UTF-8; against a WIN1252 scratch
-	// server it turned the arrow below into a conversion error.
+	// server it would turn the arrow below into a conversion error.
 	t.Setenv("PGCLIENTENCODING", "UTF8")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()

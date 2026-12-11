@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/rmnunes/pg-dac/internal/model"
 )
 
@@ -84,7 +83,7 @@ func buildCollationDef(ns, name, prov string, collate, ctype, locale, rules *str
 		opts = append(opts, "provider = icu")
 		loc := locale
 		if loc == nil {
-			loc = collate // PG14 stored the ICU locale in collcollate
+			loc = collate // before PG15 the ICU locale is in collcollate
 		}
 		if loc != nil && *loc != "" {
 			opts = append(opts, "locale = "+model.QuoteLiteral(*loc))
@@ -332,14 +331,15 @@ ORDER BY n.nspname, c.relname, pol.polname`, schemas)
 }
 
 // readColumns reads table columns. A partition's columns are inherited from its
-// parent and are not modeled on the partition. Storage attributes are recorded
-// only when they differ from the type's default so they never produce noise.
+// parent and are not modeled on the partition; they are kept in its Inherited
+// (see model.Inherited). Storage attributes are recorded only when they differ
+// from the type's default so they never produce noise.
 func readColumns(ctx context.Context, q Querier, schemas []string, major int, tables map[string]*model.Table) error {
 	compressionCol := "''::text"
 	if major >= 14 {
 		compressionCol = "a.attcompression::text"
 	}
-	// Generated columns arrived in PG12.
+	// Generated columns exist from PG12.
 	generatedCol := "''::text"
 	if major >= 12 {
 		generatedCol = "a.attgenerated::text"
@@ -360,13 +360,14 @@ SELECT n.nspname, c.relname, a.attnum, a.attname,
        COALESCE(pg_catalog.col_description(c.oid, a.attnum), ''),
        CASE WHEN a.attstorage <> t.typstorage THEN a.attstorage::text ELSE '' END,
        %s,
-       COALESCE(a.attstattarget, -1)::int
+       COALESCE(a.attstattarget, -1)::int,
+       c.relispartition
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
 JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
 LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = c.oid AND ad.adnum = a.attnum
-WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND n.nspname = ANY($1)
+WHERE c.relkind IN ('r', 'p') AND n.nspname = ANY($1)
 ORDER BY n.nspname, c.relname, a.attnum`, generatedCol, compressionCol), schemas)
 	if err != nil {
 		return fmt.Errorf("read columns: %w", err)
@@ -376,9 +377,10 @@ ORDER BY n.nspname, c.relname, a.attnum`, generatedCol, compressionCol), schemas
 	for rows.Next() {
 		var schema, table, identity, generated, def, storage, compression string
 		var stats int
+		var partition bool
 		c := &model.Column{}
 		if err := rows.Scan(&schema, &table, &c.AttNum, &c.Name, &c.Type, &c.NotNull,
-			&def, &identity, &generated, &c.Collation, &c.Comment, &storage, &compression, &stats); err != nil {
+			&def, &identity, &generated, &c.Collation, &c.Comment, &storage, &compression, &stats, &partition); err != nil {
 			return err
 		}
 		switch generated {
@@ -402,7 +404,12 @@ ORDER BY n.nspname, c.relname, a.attnum`, generatedCol, compressionCol), schemas
 			n := stats
 			c.StatsTarget = &n
 		}
-		if t := tables[tkey(schema, table)]; t != nil {
+		t := tables[tkey(schema, table)]
+		switch {
+		case t == nil:
+		case partition:
+			inherited(t).Columns = append(inherited(t).Columns, c)
+		default:
 			t.Columns = append(t.Columns, c)
 		}
 	}
@@ -410,7 +417,8 @@ ORDER BY n.nspname, c.relname, a.attnum`, generatedCol, compressionCol), schemas
 }
 
 // readConstraints reads table constraints. Constraints a partition inherits
-// from its parent (conislocal = false) belong to the parent and are skipped.
+// from its parent (conislocal = false) belong to the parent: they are kept in
+// the partition's Inherited only.
 func readConstraints(ctx context.Context, q Querier, schemas []string, tables map[string]*model.Table) error {
 	rows, err := q.Query(ctx, `
 SELECT n.nspname, c.relname, con.conname, con.contype::text, con.convalidated,
@@ -423,14 +431,15 @@ SELECT n.nspname, c.relname, con.conname, con.contype::text, con.convalidated,
        (SELECT array_agg(a.attname ORDER BY x.ord)
           FROM unnest(con.confkey) WITH ORDINALITY x(attnum, ord)
           JOIN pg_catalog.pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = x.attnum),
-       COALESCE(pg_catalog.obj_description(con.oid, 'pg_constraint'), '')
+       COALESCE(pg_catalog.obj_description(con.oid, 'pg_constraint'), ''),
+       con.conislocal
 FROM pg_catalog.pg_constraint con
 JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 LEFT JOIN pg_catalog.pg_class rc ON rc.oid = con.confrelid
 LEFT JOIN pg_catalog.pg_namespace rn ON rn.oid = rc.relnamespace
 WHERE con.contype IN ('p', 'f', 'u', 'c', 'x')
-  AND con.conislocal
+  AND (con.conislocal OR c.relispartition)
   AND n.nspname = ANY($1) AND c.relkind IN ('r', 'p')
   AND NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_depend d
@@ -445,10 +454,11 @@ ORDER BY n.nspname, c.relname, con.conname`, schemas)
 	for rows.Next() {
 		var schema, table, contype string
 		var refSchema, refTable *string
+		var local bool
 		con := &model.Constraint{}
 		if err := rows.Scan(&schema, &table, &con.Name, &contype, &con.Validated,
 			&con.Definition, &con.Deferrable, &con.InitiallyDeferred,
-			&con.Columns, &refSchema, &refTable, &con.RefColumns, &con.Comment); err != nil {
+			&con.Columns, &refSchema, &refTable, &con.RefColumns, &con.Comment, &local); err != nil {
 			return err
 		}
 		con.Type = constraintType(contype)
@@ -457,7 +467,14 @@ ORDER BY n.nspname, c.relname, con.conname`, schemas)
 		// generator re-adds it, and an equal body must compare equal).
 		con.Definition = strings.TrimSuffix(nlnorm(con.Definition), " NOT VALID")
 		con.RefSchema, con.RefTable = deref(refSchema), deref(refTable)
-		if t := tables[tkey(schema, table)]; t != nil {
+		t := tables[tkey(schema, table)]
+		switch {
+		case t == nil:
+		case !local:
+			if t.PartitionOf != nil {
+				inherited(t).Constraints = append(inherited(t).Constraints, con)
+			}
+		default:
 			t.Constraints = append(t.Constraints, con)
 		}
 	}
@@ -466,13 +483,15 @@ ORDER BY n.nspname, c.relname, con.conname`, schemas)
 
 // readIndexes reads stand-alone indexes on tables and materialized views.
 // Constraint-backed indexes are modeled with their constraint; indexes a
-// partition inherits from a partitioned index (pg_inherits) are the parent's.
+// partition inherits from a partitioned index (pg_inherits) are the parent's
+// and are kept in the partition's Inherited only.
 func readIndexes(ctx context.Context, q Querier, schemas []string, tables map[string]*model.Table, mviews map[string]*model.MaterializedView) error {
 	rows, err := q.Query(ctx, `
 SELECT n.nspname, c.relname, c.relkind::text, ic.relname,
        pg_catalog.pg_get_indexdef(i.indexrelid),
        i.indisunique, am.amname,
-       COALESCE(pg_catalog.obj_description(i.indexrelid, 'pg_class'), '')
+       COALESCE(pg_catalog.obj_description(i.indexrelid, 'pg_class'), ''),
+       EXISTS (SELECT 1 FROM pg_catalog.pg_inherits ih WHERE ih.inhrelid = i.indexrelid)
 FROM pg_catalog.pg_index i
 JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
 JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
@@ -483,7 +502,7 @@ WHERE n.nspname = ANY($1) AND c.relkind IN ('r', 'p', 'm')
   AND NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_constraint con
         WHERE con.conindid = i.indexrelid AND con.contype IN ('p', 'u', 'x'))
-  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits ih WHERE ih.inhrelid = i.indexrelid)
+  AND (c.relispartition OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits ih WHERE ih.inhrelid = i.indexrelid))
   AND NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_depend d
         WHERE d.classid = 'pg_catalog.pg_class'::regclass
@@ -496,8 +515,9 @@ ORDER BY n.nspname, c.relname, ic.relname`, schemas)
 
 	for rows.Next() {
 		var schema, rel, relkind string
+		var fromParent bool
 		idx := &model.Index{}
-		if err := rows.Scan(&schema, &rel, &relkind, &idx.Name, &idx.Definition, &idx.IsUnique, &idx.Method, &idx.Comment); err != nil {
+		if err := rows.Scan(&schema, &rel, &relkind, &idx.Name, &idx.Definition, &idx.IsUnique, &idx.Method, &idx.Comment, &fromParent); err != nil {
 			return err
 		}
 		idx.Definition = nlnorm(idx.Definition)
@@ -508,23 +528,33 @@ ORDER BY n.nspname, c.relname, ic.relname`, schemas)
 			}
 			continue
 		}
-		if t := tables[tkey(schema, rel)]; t != nil {
+		t := tables[tkey(schema, rel)]
+		switch {
+		case t == nil:
+		case fromParent:
+			if t.PartitionOf != nil {
+				inherited(t).Indexes = append(inherited(t).Indexes, idx)
+			}
+		default:
 			t.Indexes = append(t.Indexes, idx)
 		}
 	}
 	return rows.Err()
 }
 
-func readViews(ctx context.Context, q Querier, schemas []string, byName map[string]*model.Schema) (map[string]*model.View, error) {
-	deps, err := readViewDeps(ctx, q, schemas)
-	if err != nil {
-		return nil, err
+// inherited returns the partition's Inherited, creating it.
+func inherited(t *model.Table) *model.Inherited {
+	if t.Inherited == nil {
+		t.Inherited = &model.Inherited{}
 	}
+	return t.Inherited
+}
+
+// readViews reads regular views; deps and colDeps are readViewDeps and
+// readViewColumnDeps, shared with readMatViews.
+func readViews(ctx context.Context, q Querier, schemas []string, deps map[string][]model.ObjRef, colDeps map[string][]model.ColumnRef,
+	byName map[string]*model.Schema) (map[string]*model.View, error) {
 	cols, err := readViewColumns(ctx, q, schemas)
-	if err != nil {
-		return nil, err
-	}
-	colDeps, err := readViewColumnDeps(ctx, q, schemas)
 	if err != nil {
 		return nil, err
 	}
@@ -572,15 +602,9 @@ ORDER BY n.nspname, c.relname`, schemas)
 	return views, rows.Err()
 }
 
-func readMatViews(ctx context.Context, q Querier, schemas []string, byName map[string]*model.Schema) (map[string]*model.MaterializedView, error) {
-	deps, err := readViewDeps(ctx, q, schemas)
-	if err != nil {
-		return nil, err
-	}
-	colDeps, err := readViewColumnDeps(ctx, q, schemas)
-	if err != nil {
-		return nil, err
-	}
+// readMatViews reads materialized views (see readViews for deps and colDeps).
+func readMatViews(ctx context.Context, q Querier, schemas []string, deps map[string][]model.ObjRef, colDeps map[string][]model.ColumnRef,
+	byName map[string]*model.Schema) (map[string]*model.MaterializedView, error) {
 	rows, err := q.Query(ctx, `
 SELECT n.nspname, c.relname,
        pg_catalog.pg_get_userbyid(c.relowner),
@@ -721,8 +745,6 @@ ORDER BY 1, 2, 5, 3, 4`, schemas)
 	return out, rows.Err()
 }
 
-// --- small mapping helpers ---
-
 func deref(s *string) string {
 	if s == nil {
 		return ""
@@ -783,8 +805,6 @@ func relkindToObjKind(k string) model.ObjKind {
 		return model.KindTable
 	}
 }
-
-var _ = pgx.ErrNoRows
 
 // parseRelOptions turns a reloptions array ("fillfactor=70", ...) into a map,
 // prefixing keys (e.g. "toast.") when asked. Returns nil for no options.

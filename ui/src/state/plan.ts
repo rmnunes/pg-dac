@@ -1,7 +1,6 @@
-// Pure helpers over a plan and the user's selection: dependency gating, the
-// overlay of a re-planned migration on the full comparison, and the signature
-// that tells a stale plan from a current one. No store, no I/O — unit-tested
-// on their own.
+// Pure helpers over a plan and the user's selection: dependency gating and the
+// overlay of a re-planned migration on the full comparison. No store, no I/O:
+// unit-tested on their own.
 
 import type { ObjectChange, PlanDoc } from "../ipc/types";
 

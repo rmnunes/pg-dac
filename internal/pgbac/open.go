@@ -29,11 +29,16 @@ type Opened struct {
 }
 
 // Open reads and verifies a .pgbac. Close it when done.
-func Open(path string) (*Opened, error) {
+func Open(path string) (_ *Opened, err error) {
 	zr, err := zip.OpenReader(path)
 	if err != nil {
 		return nil, fmt.Errorf("open archive: %w", err)
 	}
+	defer func() {
+		if err != nil {
+			zr.Close()
+		}
+	}()
 	o := &Opened{Path: path, zr: zr}
 	files := map[string]*zip.File{}
 	for _, zf := range zr.File {
@@ -41,21 +46,20 @@ func Open(path string) (*Opened, error) {
 	}
 	manFile, ok := files[artifact.PartManifest]
 	if !ok {
-		zr.Close()
 		return nil, fmt.Errorf("archive is missing %s", artifact.PartManifest)
 	}
 	manBytes, err := readAll(manFile)
 	if err != nil {
-		zr.Close()
 		return nil, err
 	}
 	if err := json.Unmarshal(manBytes, &o.Manifest); err != nil {
-		zr.Close()
 		return nil, fmt.Errorf("parse manifest: %w", err)
 	}
 	if o.Manifest.Kind != Kind {
-		zr.Close()
 		return nil, fmt.Errorf("%s is a %q artifact, not a .pgbac (schema + data)", path, orPgdac(o.Manifest.Kind))
+	}
+	if err := artifact.CheckFormat(path, &o.Manifest); err != nil {
+		return nil, err
 	}
 
 	o.IntegrityOK = true
@@ -63,7 +67,6 @@ func Open(path string) (*Opened, error) {
 	for _, p := range o.Manifest.Parts {
 		zf, ok := files[p.Name]
 		if !ok {
-			zr.Close()
 			return nil, fmt.Errorf("archive is missing part %s named in the manifest", p.Name)
 		}
 		leaves = append(leaves, p.SHA256)
@@ -72,7 +75,6 @@ func Open(path string) (*Opened, error) {
 		}
 		data, err := readAll(zf)
 		if err != nil {
-			zr.Close()
 			return nil, err
 		}
 		if artifact.SHA256Hex(data) != p.SHA256 {
@@ -80,7 +82,6 @@ func Open(path string) (*Opened, error) {
 		}
 		if p.Name == artifact.PartModel {
 			if o.Model, err = model.Unmarshal(data); err != nil {
-				zr.Close()
 				return nil, fmt.Errorf("parse model: %w", err)
 			}
 		}
@@ -89,7 +90,6 @@ func Open(path string) (*Opened, error) {
 		o.IntegrityOK = false
 	}
 	if o.Model == nil {
-		zr.Close()
 		return nil, fmt.Errorf("archive is missing %s", artifact.PartModel)
 	}
 	o.Signed = o.Manifest.Signature != nil

@@ -61,7 +61,6 @@ REVOKE SELECT ON app.v FROM ol_reader;`
 		}
 	}
 	for _, c := range cases {
-		c := c
 		t.Run(c.name, func(t *testing.T) {
 			from, _, err := build.FromSQL(ctx, c.from, build.Options{Owner: c.fromOwner})
 			if err != nil {

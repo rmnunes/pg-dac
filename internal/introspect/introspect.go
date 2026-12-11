@@ -37,7 +37,7 @@ type Options struct {
 
 // IntrospectWithWarnings is Introspect plus a list of human-readable warnings
 // about object types that are present in the included schemas but that pg-dac
-// does not yet model (and therefore silently ignores in a comparison). Surfacing
+// does not model (and therefore silently ignores in a comparison). Surfacing
 // these is what keeps a "no differences" result honest on a real schema.
 func IntrospectWithWarnings(ctx context.Context, q Querier, opts Options) (*model.Database, []string, error) {
 	db, err := Introspect(ctx, q, opts)
@@ -154,11 +154,19 @@ func Introspect(ctx context.Context, q Querier, opts Options) (*model.Database, 
 	if err != nil {
 		return nil, err
 	}
-	views, err := readViews(ctx, q, names, byName)
+	viewDeps, err := readViewDeps(ctx, q, names)
 	if err != nil {
 		return nil, err
 	}
-	mviews, err := readMatViews(ctx, q, names, byName)
+	viewColDeps, err := readViewColumnDeps(ctx, q, names)
+	if err != nil {
+		return nil, err
+	}
+	views, err := readViews(ctx, q, names, viewDeps, viewColDeps, byName)
+	if err != nil {
+		return nil, err
+	}
+	mviews, err := readMatViews(ctx, q, names, viewDeps, viewColDeps, byName)
 	if err != nil {
 		return nil, err
 	}
@@ -419,9 +427,9 @@ ORDER BY n.nspname, t.typname`, schemas)
 // readDomains introspects domain types. PostgreSQL has no pg_get_domaindef, so
 // the CREATE DOMAIN statement is reconstructed from the catalog (base type,
 // collation, default, NOT NULL, named CHECK constraints in name order). NOT NULL
-// comes from typnotnull on every version: PG17 also records it in
+// comes from typnotnull on every version: PG17+ also records it in
 // pg_constraint (contype 'n', named <domain>_not_null), and reading it from
-// both declared it twice.
+// both would declare it twice.
 func readDomains(ctx context.Context, q Querier, schemas []string, byName map[string]*model.Schema) error {
 	rows, err := q.Query(ctx, `
 SELECT n.nspname, t.typname,

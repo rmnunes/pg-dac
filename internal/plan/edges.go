@@ -11,9 +11,9 @@ import (
 // foreign keys to tables created in the same migration, sub-objects of a newly
 // created table, a function whose signature uses a row type created later, a
 // trigger or view that calls such a function, a default, CHECK constraint,
-// index or policy that calls a function dropped or created here, and a serial
-// sequence's OWNED BY that needs its table. edges[a] = nodes that must come
-// after a.
+// index or policy that calls a function dropped or created here, a serial
+// sequence's OWNED BY that needs its table, and partitions detached or
+// attached (see partitionEdges). edges[a] = nodes that must come after a.
 func deriveEdges(ops []diff.Op) map[int][]int {
 	edges := map[int][]int{}
 
@@ -66,6 +66,7 @@ func deriveEdges(ops []diff.Op) map[int][]int {
 			edges[a] = append(edges[a], b)
 		}
 	}
+	partitionEdges(ops, createByObj, add)
 	// An object dropped and created again (a function whose result type
 	// changes, a view recreated around a column change) is dropped first. The
 	// priority bands usually give that order, but an edge that holds the drop
@@ -374,4 +375,66 @@ func tableExprDeps(t *model.Table) []model.ObjRef {
 		deps = append(deps, p.DependsOn...)
 	}
 	return deps
+}
+
+// partitionEdges orders detaching and attaching partitions. A table is
+// detached before anything else changes it or the partitioned table it leaves.
+// It is attached once it has the columns, NOT NULLs and CHECK constraints
+// ATTACH PARTITION compares with the parent's — and once that parent exists
+// and has its own final columns and CHECK constraints — and after whatever it
+// loses on the way (a constraint, index or trigger the parent would add again
+// under the same name). Ownership changes keep their place before everything.
+func partitionEdges(ops []diff.Op, createByObj map[string]int, add func(a, b int)) {
+	byOwner := map[string][]int{}
+	for i, op := range ops {
+		byOwner[op.Owner.Key()] = append(byOwner[op.Owner.Key()], i)
+	}
+	shapes := func(op diff.Op) bool {
+		switch op.Type {
+		case diff.OpAddColumn, diff.OpDropColumn, diff.OpAlterColumnType, diff.OpAlterColumnGenerated,
+			diff.OpSetColumnDefault, diff.OpDropColumnDefault, diff.OpAlterColumnIdentity,
+			diff.OpSetColumnNotNull, diff.OpDropColumnNotNull, diff.OpSetTableLogged,
+			diff.OpDropConstraint, diff.OpDropIndex, diff.OpDropTrigger:
+			return true
+		case diff.OpAddConstraint, diff.OpValidateConstraint:
+			return op.Constraint != nil && op.Constraint.Type == model.ConstraintCheck
+		}
+		return false
+	}
+	for i, op := range ops {
+		if op.Table == nil {
+			continue
+		}
+		parent, hasParent := op.Table.ParentRef()
+		switch op.Type {
+		case diff.OpDetachPartition:
+			keys := []string{op.Owner.Key()}
+			if hasParent {
+				keys = append(keys, parent.Key())
+			}
+			for _, k := range keys {
+				for _, j := range byOwner[k] {
+					if ops[j].Type != diff.OpAlterOwner && ops[j].Type != diff.OpDetachPartition {
+						add(i, j)
+					}
+				}
+			}
+		case diff.OpAttachPartition:
+			for _, j := range byOwner[op.Owner.Key()] {
+				if shapes(ops[j]) {
+					add(j, i)
+				}
+			}
+			if hasParent {
+				if c, ok := createByObj[parent.Key()]; ok {
+					add(c, i)
+				}
+				for _, j := range byOwner[parent.Key()] {
+					if shapes(ops[j]) {
+						add(j, i)
+					}
+				}
+			}
+		}
+	}
 }

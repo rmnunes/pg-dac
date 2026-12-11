@@ -29,7 +29,8 @@ pg-dac inspect app.pgdac
 
 # Schema AND data (the BACPAC analog): one consistent snapshot, verified and signed
 pg-dac export --from "postgres://...prod" --out prod.pgbac --exclude-table 'audit.*'
-pg-dac import --file prod.pgbac --target "postgres://...empty-db"   # empty target; keys/indexes/triggers after the rows
+pg-dac import --file prod.pgbac --target "postgres://...empty-db"   # empty target; keys/indexes/triggers after the rows; archived owners restored
+pg-dac import --file prod.pgbac --target "postgres://...empty-db" --no-owner   # everything owned by the importing role
 
 # Production publish controls
 pg-dac publish --from "postgres://...prod" --to app.pgdac --single-transaction --statement-timeout 10m \

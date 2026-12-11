@@ -12,7 +12,6 @@ import (
 	"github.com/rmnunes/pg-dac/internal/devdb"
 	"github.com/rmnunes/pg-dac/internal/engine"
 	"github.com/rmnunes/pg-dac/internal/execute"
-	"github.com/rmnunes/pg-dac/internal/introspect"
 )
 
 // A column whose value generator changes on a populated table must keep
@@ -76,14 +75,7 @@ func TestSeedSequenceOnPopulatedTable(t *testing.T) {
 // statement, and applies it.
 func migrate(t *testing.T, ctx context.Context, conn *pgx.Conn, desired string, opts engine.Options, wantInScript string) {
 	t.Helper()
-	raw, err := introspect.Introspect(ctx, conn, introspect.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	from, err := build.Canonicalize(ctx, raw, build.Options{})
-	if err != nil {
-		t.Fatalf("canonicalize live model: %v", err)
-	}
+	from := liveModel(t, ctx, conn)
 	to, _, err := build.FromSQL(ctx, desired, build.Options{})
 	if err != nil {
 		t.Fatalf("build desired: %v", err)
@@ -100,15 +92,7 @@ func migrate(t *testing.T, ctx context.Context, conn *pgx.Conn, desired string, 
 		t.Fatalf("apply: %v\n--- script ---\n%s", err, script)
 	}
 	// Converged: a second compare is empty.
-	raw2, err := introspect.Introspect(ctx, conn, introspect.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	from2, err := build.Canonicalize(ctx, raw2, build.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	again, err := engine.Compare(from2, to, opts)
+	again, err := engine.Compare(liveModel(t, ctx, conn), to, opts)
 	if err != nil {
 		t.Fatal(err)
 	}

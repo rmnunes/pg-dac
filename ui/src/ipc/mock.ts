@@ -5,9 +5,9 @@
 // the same event choreography the Rust supervisor relays and the same refusals
 // the daemon makes (a re-plan of sources that were not compared, a publish
 // with data loss that was not approved), and keeps saved sources in
-// localStorage. An update is offered when the page URL carries ?update=<version>
-// (or a test calls mock.offerUpdate). Never bundled into the desktop app's behavior: the client only
-// routes here when Tauri's runtime is absent.
+// localStorage. An update is offered when the page URL carries
+// ?update=<version> (or a test calls mock.offerUpdate). The desktop app never
+// calls it: the client routes here only when Tauri's runtime is absent.
 
 import type { CompareEvent, CompareRequest, Health, HazardCount, PlanDoc, PlanResponse, Profile, PublishEvent, ScriptResponse, Severity, UpdateInfo, UpdateProgress, Warning } from "./types";
 import fixture from "../dev/fixture-plan.json";

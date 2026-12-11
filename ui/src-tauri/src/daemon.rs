@@ -197,7 +197,9 @@ fn find_sidecar() -> Option<PathBuf> {
                 let name = entry.file_name().to_string_lossy().to_string();
                 let stem = name.trim_end_matches(".exe");
                 // Match "pg-dac" or "pg-dac-<triple>", but never the UI binary.
-                if (stem == "pg-dac" || stem.starts_with("pg-dac-")) && !stem.contains("ui") {
+                if (stem == "pg-dac" || stem.starts_with("pg-dac-"))
+                    && !stem.starts_with("pg-dac-ui")
+                {
                     return Some(entry.path());
                 }
             }
